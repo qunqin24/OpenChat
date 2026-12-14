@@ -15,6 +15,16 @@ type Config struct {
 	HTTPAddr        string
 	ShutdownTimeout time.Duration
 	CORSOrigins     []string
+	// PublicURL, when set (PUBLIC_URL), pins the site's external origin for
+	// server-constructed callback URLs (OAuth redirect_uri) instead of deriving
+	// it from request headers.
+	PublicURL string
+	// TrustedProxies lists the proxy CIDRs/IPs whose forwarded IP headers
+	// (X-Real-IP / X-Forwarded-For) are honored. Defaults to loopback and
+	// private RFC1918/ULA ranges so Docker/Caddy/Nginx deployments work out of
+	// the box while direct internet clients cannot spoof their IP. Set
+	// TRUSTED_PROXIES=none to trust no proxy headers.
+	TrustedProxies []string
 
 	DatabaseURL string
 
@@ -44,6 +54,8 @@ func Load() *Config {
 		HTTPAddr:        env("HTTP_ADDR", ":8080"),
 		ShutdownTimeout: envDuration("SHUTDOWN_TIMEOUT", 15*time.Second),
 		CORSOrigins:     envList("CORS_ORIGINS", []string{"http://localhost:5173"}),
+		PublicURL:       strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/"),
+		TrustedProxies:  envTrustedProxies(),
 		DatabaseURL:     env("DATABASE_URL", "postgres://openchat:openchat@localhost:5432/openchat?sslmode=disable"),
 		LogFile:         env("LOG_FILE", ""),
 		LogFileMB:       envInt("LOG_FILE_MAX_MB", 20),
@@ -99,4 +111,24 @@ func envList(key string, fallback []string) []string {
 		return fallback
 	}
 	return out
+}
+
+var defaultTrustedProxies = []string{
+	"127.0.0.0/8",
+	"::1/128",
+	"10.0.0.0/8",
+	"172.16.0.0/12",
+	"192.168.0.0/16",
+	"fc00::/7",
+}
+
+func envTrustedProxies() []string {
+	v, ok := os.LookupEnv("TRUSTED_PROXIES")
+	if !ok || strings.TrimSpace(v) == "" {
+		return append([]string(nil), defaultTrustedProxies...)
+	}
+	if strings.EqualFold(strings.TrimSpace(v), "none") {
+		return nil
+	}
+	return envList("TRUSTED_PROXIES", nil)
 }

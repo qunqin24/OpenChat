@@ -342,3 +342,40 @@ func TestLocalHasAndDelete(t *testing.T) {
 		t.Errorf("Delete of a missing object = %v", err)
 	}
 }
+
+func TestDeletionLocationFollowsBucketNotCredentials(t *testing.T) {
+	sw, bucket := newTestSwitch(t)
+	ctx := context.Background()
+	cfg := s3Settings(t.TempDir())
+	apply := func(s Settings) {
+		t.Helper()
+		if err := sw.Apply(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(cfg)
+	defer sw.Local().Close()
+	key := "uploads/object"
+	if err := sw.PutObject(ctx, key, "text/plain", []byte("file")); err != nil {
+		t.Fatal(err)
+	}
+	location := sw.DeletionLocation()
+	changed := cfg
+	changed.S3.Bucket = "replacement"
+	apply(changed)
+	if err := sw.DeleteAt(ctx, key, location); !errors.Is(err, ErrLocationChanged) {
+		t.Fatalf("different bucket: %v", err)
+	}
+	if _, err := bucket.Size(ctx, key); err != nil {
+		t.Fatal("wrong bucket was contacted")
+	}
+	cfg.Driver = DriverLocal
+	cfg.S3.SecretAccessKey = "rotated"
+	apply(cfg)
+	if err := sw.DeleteAt(ctx, key, location); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bucket.Size(ctx, key); err == nil {
+		t.Error("original object still present")
+	}
+}

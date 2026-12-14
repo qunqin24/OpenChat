@@ -79,3 +79,57 @@ func TestLoad(t *testing.T) {
 		t.Fatal("a malformed key file was taken")
 	}
 }
+
+func TestSealOpenStringAndEnvFile(t *testing.T) {
+	box, err := New(key(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := box.SealString(""); err != nil || got != "" {
+		t.Fatalf("empty SealString = %q, %v", got, err)
+	}
+	sealed, err := box.SealString("sk-live-secret-9876")
+	if err != nil || !IsSealedString(sealed) {
+		t.Fatalf("SealString = %q, %v", sealed, err)
+	}
+	if plain, err := box.OpenString(sealed); err != nil || plain != "sk-live-secret-9876" {
+		t.Fatalf("OpenString = %q, %v", plain, err)
+	}
+	// Legacy plaintext passes through transparently even without a key.
+	if plain, err := (&Box{}).OpenString("sk-legacy-plain"); err != nil || plain != "sk-legacy-plain" {
+		t.Fatalf("legacy OpenString = %q, %v", plain, err)
+	}
+	// Sealed value without a key fails closed with ErrNoKey.
+	if _, err := (&Box{}).OpenString(sealed); !errors.Is(err, ErrNoKey) {
+		t.Fatalf("unready OpenString = %v, want ErrNoKey", err)
+	}
+	// OPENCHAT_SECRET_FILE overrides dir/KeyFile.
+	custom := filepath.Join(t.TempDir(), "mounted", "custom.key")
+	t.Setenv(EnvKey, "")
+	t.Setenv(EnvFile, custom)
+	loaded, source, err := Load(t.TempDir())
+	if err != nil || source != Generated || !loaded.Ready() {
+		t.Fatalf("Load via EnvFile: source=%s err=%v", source, err)
+	}
+	if _, err := os.Stat(custom); err != nil {
+		t.Fatalf("custom key file not created: %v", err)
+	}
+}
+
+func TestLoadExistingDoesNotGenerate(t *testing.T) {
+	t.Setenv(EnvKey, "")
+	t.Setenv(EnvFile, "")
+	dir := t.TempDir()
+	if _, _, err := LoadExisting(dir); !errors.Is(err, ErrNoKey) {
+		t.Fatalf("missing key: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, KeyFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected key file: %v", err)
+	}
+	if _, _, err := Load(dir); err != nil {
+		t.Fatal(err)
+	}
+	if box, source, err := LoadExisting(dir); err != nil || source != FromFile || !box.Ready() {
+		t.Fatalf("loading existing key: %v %v", source, err)
+	}
+}

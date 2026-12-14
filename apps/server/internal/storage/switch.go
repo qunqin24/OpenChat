@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"sync"
@@ -217,6 +218,44 @@ func (sw *Switch) Read(ctx context.Context, key string, limit int64) ([]byte, er
 	return sw.holding(key).Read(ctx, key, limit)
 }
 
+// ErrLocationChanged keeps a queued deletion pending when its original
+// directory or bucket is no longer configured. Missing there and missing
+// at a replacement location are two different outcomes.
+var ErrLocationChanged = errors.New("storage: original deletion location is not configured")
+
+// DeletionLocation identifies the pair Delete visits. Switching the write
+// driver, rotating credentials and changing signed URLs leave it unchanged.
+func (sw *Switch) DeletionLocation() string {
+	sw.mu.RLock()
+	defer sw.mu.RUnlock()
+	return sw.deletionLocation()
+}
+
+func (sw *Switch) deletionLocation() string {
+	if sw.local == nil {
+		return ""
+	}
+	target := sw.local.Dir()
+	if sw.s3 != nil {
+		s := sw.settings.S3
+		target += "\x00" + s.Endpoint + "\x00" + s.Region + "\x00" + s.Bucket
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(target)))
+}
+
+// DeleteAt checks and captures the same drivers under one lock, then does
+// the actual I/O without holding up reconfiguration.
+func (sw *Switch) DeleteAt(ctx context.Context, key, location string) error {
+	sw.mu.RLock()
+	if location == "" || sw.deletionLocation() != location {
+		sw.mu.RUnlock()
+		return ErrLocationChanged
+	}
+	local, s3 := sw.local, sw.s3
+	sw.mu.RUnlock()
+	return deleteFrom(ctx, key, local, s3)
+}
+
 // Delete removes the object from every store that might hold it. Reads look in
 // the disk and then the bucket, so a file can be in either (or, after a switch
 // back and forth, both); deleting from only the current driver would strand
@@ -225,7 +264,10 @@ func (sw *Switch) Delete(ctx context.Context, key string) error {
 	sw.mu.RLock()
 	local, s3 := sw.local, sw.s3
 	sw.mu.RUnlock()
+	return deleteFrom(ctx, key, local, s3)
+}
 
+func deleteFrom(ctx context.Context, key string, local *Local, s3 Backend) error {
 	var errs []error
 	if local != nil {
 		errs = append(errs, local.Delete(ctx, key))

@@ -204,7 +204,7 @@ func Run(ctx context.Context, code string, tools []Tool, host Host, limits Limit
 	}
 	base := heapBytes()
 	go func() {
-		tick := time.NewTicker(50 * time.Millisecond)
+		tick := time.NewTicker(10 * time.Millisecond)
 		defer tick.Stop()
 		for {
 			select {

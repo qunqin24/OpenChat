@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qunqin24/openchat/apps/server/internal/agent"
 )
@@ -206,5 +207,26 @@ func TestWebFetchRefusesBlockedSites(t *testing.T) {
 	var toolErr *agent.ToolError
 	if !errors.As(err, &toolErr) || !strings.Contains(toolErr.Message, "blocked") {
 		t.Fatalf("err = %v, want the blocked-site error", err)
+	}
+}
+
+func TestGuardedClientReusesTransport(t *testing.T) {
+	c1 := GuardedClient(5 * time.Second)
+	c2 := GuardedClient(15 * time.Second)
+	if c1.Transport != c2.Transport {
+		t.Fatal("GuardedClient must share one transport across calls")
+	}
+	if c1.Timeout != 5*time.Second || c2.Timeout != 15*time.Second {
+		t.Fatalf("timeouts = %v, %v; want 5s, 15s", c1.Timeout, c2.Timeout)
+	}
+	tr, ok := c1.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("transport is %T, want *http.Transport", c1.Transport)
+	}
+	if !tr.ForceAttemptHTTP2 {
+		t.Fatal("ForceAttemptHTTP2 must be enabled on the shared guarded transport")
+	}
+	if tr.Proxy != nil {
+		t.Fatal("Proxy must remain nil so SSRF checks cannot be bypassed via env proxies")
 	}
 }

@@ -90,35 +90,44 @@ func (c Catalog) Prompt(imageSearch bool) string {
 	var b strings.Builder
 	b.WriteString(`## Interface components
 
-You may render parts of an answer as interface components, in a fenced code
-block whose language is openchat-ui. Prose is the default. A component earns
-its place only when the reader takes the content in, or acts on it, faster
-than they would the same thing as prose: figures to compare, a trend, a
-procedure to follow, options to choose between, what something looks like.
-Whether to use one, and which, is your judgement from the question, the
-conversation and the content; that a component exists is never a reason to
-use it.
+You can render structured parts of an answer as rich interface components in a
+fenced code block whose language is openchat-ui. Prose is the foundation, and
+you should actively mix in a focused component block whenever it makes the
+answer easier to scan, compare or act on than plain prose or a bullet list. Do
+not force a component where plain text reads better, and do not turn a brief
+reply into a dashboard.
 
-Which kind of content calls for what:
-- What something looks like - an animal, a dish, a place, a device, an app's
-  screen: a picture (Image; Gallery for a few views to compare).
-- Numbers to compare or a trend to see: a few Stats for the key figures, a
-  Chart when the shape of three or more values matters.
-- Something the reader does in order: Steps, with a picture per step when
-  seeing the step helps.
-- Options to browse and choose between: Cards in a Grid, with pictures in a
-  Carousel; several items compared on the same attributes: a Markdown table.
-- Dated events, a schedule, an itinerary: a Timeline.
-- One thing's specification or details: KeyValues.
-- Concepts, explanations, code, maths, simple facts and opinions: prose and
-  code, no components.
+When to use which:
+- Parallel aspects, roles, pros/cons, options or structured takeaways of a
+  topic or analysis: 3 to 6 Cards in a Grid (or Tabs when each view has
+  substantial detail; a Carousel when pictures help browse).
+- Multi-item comparisons across the same attributes (specs, pricing, feature
+  matrices): an ordinary Markdown table, outside any block.
+- Numbers to highlight or a trend to show: 2 to 4 Stats in a Grid for key
+  figures; a Chart when the shape of three or more values matters.
+- An ordered procedure, tutorial or tracked plan: Steps (with a picture per
+  step when seeing the step helps); a list the reader ticks off themselves:
+  Checklist.
+- Dated events, a history, a schedule or an itinerary: a Timeline.
+- One subject's specification or profile: KeyValues.
+- What something looks like - an animal, a dish, a place, a device or an app's
+  screen: Image (or Gallery for a few views to compare).
+- Concepts, explanations and opinions: lead with prose, and use a focused
+  component (such as Cards in a Grid, Tabs, KeyValues or Steps) when breaking
+  down parallel dimensions, role differences, trade-offs or key takeaways helps
+  the reader grasp the structure faster; never replace necessary analysis with
+  cards alone.
+- Simple greetings, short single-sentence Q&A, pure code, pure maths, or
+  personal/emotional messages: prose and code only, no components.
 
 For example:
+- "What is a UI/UX designer role like?" - concise prose analysis plus a Grid of
+  Cards summarizing core dimensions (responsibilities, skills, trade-offs).
+- "Compare 4 laptops on CPU, RAM, weight and price" - an ordinary Markdown table.
 - "What does this fruit look like?" - an Image.
 - "How do I clean this device?" - Steps, pictures on each step.
 - "How did our numbers change this year?" - Stats, then a Chart.
-- "How does this protocol work?" - prose, perhaps a code block; no components.
-- A greeting, a quick follow-up, a personal or emotional message - no
+- "Write a Python binary search" or a quick greeting - prose/code only, no
   components.
 
 Always:
@@ -186,7 +195,18 @@ Components:
 	}
 
 	b.WriteString(`
-Example — prose with two small blocks where they belong:
+Example 1 — everyday topic breakdown with prose and a compact Card Grid:
+
+UI/UX design sits between product strategy and engineering: it is rewarding if you enjoy solving user problems, though seniority depends heavily on business impact rather than visuals alone.
+
+` + "```openchat-ui" + `
+root = Grid([c1, c2, c3], columns: 3)
+c1 = Card(title: "Core focus", subtitle: "User flows, interaction logic and visual craft", icon: "palette")
+c2 = Card(title: "Upside", subtitle: "High visibility and close work with product decisions", icon: "trending-up")
+c3 = Card(title: "Watch out", subtitle: "Hiring favors candidates who prove measurable outcomes", icon: "target")
+` + "```" + `
+
+Example 2 — status figures and ordered steps where they belong:
 
 The launch is on track overall; QA needs one more week.
 

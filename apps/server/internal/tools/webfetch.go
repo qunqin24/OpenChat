@@ -15,6 +15,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -389,34 +390,49 @@ var (
 // re-checks every redirect hop by dialling it through the same guard.
 func guardedClient() *http.Client { return GuardedClient(fetchTimeout) }
 
+var (
+	guardedTransportOnce sync.Once
+	guardedTransport     *http.Transport
+)
+
+func sharedGuardedTransport() *http.Transport {
+	guardedTransportOnce.Do(func() {
+		dialer := &net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+			Control: func(network, address string, _ syscall.RawConn) error {
+				host, _, err := net.SplitHostPort(address)
+				if err != nil {
+					return errBlockedAddress
+				}
+				addr, err := netip.ParseAddr(host)
+				if err != nil || !PublicAddress(addr) {
+					return errBlockedAddress
+				}
+				return nil
+			},
+		}
+		guardedTransport = &http.Transport{
+			Proxy:                 nil,
+			DialContext:           dialer.DialContext,
+			ForceAttemptHTTP2:     true,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 15 * time.Second,
+			MaxIdleConns:          100,
+			MaxIdleConnsPerHost:   16,
+			IdleConnTimeout:       60 * time.Second,
+		}
+	})
+	return guardedTransport
+}
+
 // GuardedClient is an HTTP client that connects only to public addresses —
 // see WebFetch for why — giving up after timeout. The image proxy fetches
-// through it too.
+// through it too. All callers share one pooled transport so keep-alive and
+// HTTP/2 connections are reused instead of leaking an idle transport per call.
 func GuardedClient(timeout time.Duration) *http.Client {
-	dialer := &net.Dialer{
-		Timeout: 10 * time.Second,
-		Control: func(network, address string, _ syscall.RawConn) error {
-			host, _, err := net.SplitHostPort(address)
-			if err != nil {
-				return errBlockedAddress
-			}
-			addr, err := netip.ParseAddr(host)
-			if err != nil || !PublicAddress(addr) {
-				return errBlockedAddress
-			}
-			return nil
-		},
-	}
-	transport := &http.Transport{
-		Proxy:                 nil,
-		DialContext:           dialer.DialContext,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 15 * time.Second,
-		MaxIdleConns:          10,
-		IdleConnTimeout:       30 * time.Second,
-	}
 	return &http.Client{
-		Transport: transport,
+		Transport: sharedGuardedTransport(),
 		Timeout:   timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= fetchRedirects {

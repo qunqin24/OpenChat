@@ -29,8 +29,17 @@ import (
 // the file.
 const EnvKey = "OPENCHAT_SECRET_KEY"
 
+// EnvFile is an optional environment variable pointing to a custom key file
+// path (for example a container secret mount), overriding dir/KeyFile.
+const EnvFile = "OPENCHAT_SECRET_FILE"
+
 // KeyFile is the key's file in the data directory.
 const KeyFile = "secret.key"
+
+// StringPrefix marks an encrypted text credential stored in a text/jsonb column.
+// Values without this prefix are treated as legacy plaintext for zero-downtime
+// migration.
+const StringPrefix = "enc:v1:"
 
 // version is the first byte of every sealed value: which key sealed it, so a
 // new key can be brought in later while the old one still opens what it sealed.
@@ -60,11 +69,24 @@ const (
 // 32-byte key is an error: the server should not start and seal nothing. A
 // file that cannot be written is a box without a key, with why.
 func Load(dir string) (*Box, Source, error) {
+	return load(dir, true)
+}
+
+// LoadExisting is for offline maintenance. A misspelled path must never
+// create a new key and silently seal existing records under it.
+func LoadExisting(dir string) (*Box, Source, error) {
+	return load(dir, false)
+}
+
+func load(dir string, generate bool) (*Box, Source, error) {
 	if raw := strings.TrimSpace(os.Getenv(EnvKey)); raw != "" {
 		box, err := New(raw)
 		return box, FromEnv, err
 	}
 	path := filepath.Join(dir, KeyFile)
+	if custom := strings.TrimSpace(os.Getenv(EnvFile)); custom != "" {
+		path = custom
+	}
 	if raw, err := os.ReadFile(path); err == nil {
 		box, err := New(strings.TrimSpace(string(raw)))
 		if err != nil {
@@ -75,13 +97,16 @@ func Load(dir string) (*Box, Source, error) {
 		return &Box{}, Unavailable, fmt.Errorf("reading %s: %w", path, err)
 	}
 
+	if !generate {
+		return nil, Unavailable, fmt.Errorf("no existing secret key at %s: %w", path, ErrNoKey)
+	}
 	fresh := make([]byte, 32)
 	if _, err := rand.Read(fresh); err != nil {
 		return &Box{}, Unavailable, err
 	}
 	encoded := base64.StdEncoding.EncodeToString(fresh)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return &Box{}, Unavailable, fmt.Errorf("creating %s: %w", dir, err)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return &Box{}, Unavailable, fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
 	}
 	// O_EXCL: two servers starting on one volume at once make one key, and
 	// the second reads the first's.
@@ -157,4 +182,40 @@ func (b *Box) Open(sealed []byte) ([]byte, error) {
 		return nil, errors.New("secrets: the value does not open with this key")
 	}
 	return plain, nil
+}
+
+// IsSealedString reports whether s carries the StringPrefix envelope.
+func IsSealedString(s string) bool {
+	return strings.HasPrefix(s, StringPrefix)
+}
+
+// SealString encrypts a non-empty string into an enc:v1:<base64> envelope.
+// An empty string stays empty.
+func (b *Box) SealString(plain string) (string, error) {
+	if plain == "" {
+		return "", nil
+	}
+	sealed, err := b.Seal([]byte(plain))
+	if err != nil {
+		return "", err
+	}
+	return StringPrefix + base64.StdEncoding.EncodeToString(sealed), nil
+}
+
+// OpenString decrypts an enc:v1:<base64> envelope. Values without StringPrefix
+// are returned unchanged so legacy plaintext credentials keep working until
+// re-encrypted.
+func (b *Box) OpenString(stored string) (string, error) {
+	if stored == "" || !IsSealedString(stored) {
+		return stored, nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, StringPrefix))
+	if err != nil {
+		return "", errors.New("secrets: sealed string is not valid base64")
+	}
+	plain, err := b.Open(raw)
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
 }

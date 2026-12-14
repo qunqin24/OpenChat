@@ -277,6 +277,38 @@ func (s *seenSet) add(ids ...uuid.UUID) {
 	}
 }
 
+type historyCorpusKey struct{}
+
+// corpusCache holds HistoryCorpusStats for the duration of a single run so
+// multiple chat_history searches in one run do not re-scan the user's message
+// corpus on every call.
+type corpusCache struct {
+	mu     sync.Mutex
+	loaded bool
+	row    sqlc.HistoryCorpusStatsRow
+}
+
+func (h ChatHistory) corpusStats(ctx context.Context, scope agent.Scope) (sqlc.HistoryCorpusStatsRow, error) {
+	user := scope.UserID
+	if scope.State == nil {
+		return h.Q.HistoryCorpusStats(ctx, sqlc.HistoryCorpusStatsParams{UserID: &user, CurrentID: scope.ConversationID})
+	}
+	v, _ := scope.State.LoadOrStore(historyCorpusKey{}, &corpusCache{})
+	cache := v.(*corpusCache)
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.loaded {
+		return cache.row, nil
+	}
+	row, err := h.Q.HistoryCorpusStats(ctx, sqlc.HistoryCorpusStatsParams{UserID: &user, CurrentID: scope.ConversationID})
+	if err != nil {
+		return sqlc.HistoryCorpusStatsRow{}, err
+	}
+	cache.row = row
+	cache.loaded = true
+	return row, nil
+}
+
 // ---------------------------------------------------------------- search
 
 func (h ChatHistory) search(ctx context.Context, scope agent.Scope, args ChatHistoryArgs) (agent.ToolResult, error) {
@@ -311,7 +343,7 @@ func (h ChatHistory) search(ctx context.Context, scope agent.Scope, args ChatHis
 		return agent.ToolResult{Content: noMatches(keywords, len(skip) > 0, fromAt.Valid || toAt.Valid), Details: details}, nil
 	}
 
-	corpus, err := h.Q.HistoryCorpusStats(ctx, sqlc.HistoryCorpusStatsParams{UserID: &user, CurrentID: scope.ConversationID})
+	corpus, err := h.corpusStats(ctx, scope)
 	if err != nil {
 		return agent.ToolResult{}, err
 	}

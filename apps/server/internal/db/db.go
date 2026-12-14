@@ -4,6 +4,10 @@ package db
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -13,17 +17,47 @@ import (
 	"github.com/qunqin24/openchat/apps/server/internal/db/migrations"
 )
 
-// Connect opens a pool and verifies it can reach the database.
-func Connect(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
+const defaultMaxConns = 25
+
+func poolConfig(databaseURL string) (*pgxpool.Config, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("db: parse DATABASE_URL: %w", err)
 	}
-	cfg.MaxConns = 10
-	cfg.MinConns = 1
+	// Honor pool_max_conns in DATABASE_URL when set; otherwise allow DB_MAX_CONNS
+	// and fall back to defaultMaxConns.
+	if !urlHasQueryParam(databaseURL, "pool_max_conns") {
+		maxConns := int32(defaultMaxConns)
+		if raw := strings.TrimSpace(os.Getenv("DB_MAX_CONNS")); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil && n >= 1 {
+				maxConns = int32(n)
+			}
+		}
+		cfg.MaxConns = maxConns
+	}
+	if !urlHasQueryParam(databaseURL, "pool_min_conns") {
+		cfg.MinConns = 1
+	}
 	cfg.MaxConnLifetime = time.Hour
 	cfg.MaxConnIdleTime = 30 * time.Minute
 	cfg.HealthCheckPeriod = time.Minute
+	return cfg, nil
+}
+
+func urlHasQueryParam(rawURL, key string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	return u.Query().Has(key)
+}
+
+// Connect opens a pool and verifies it can reach the database.
+func Connect(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
+	cfg, err := poolConfig(databaseURL)
+	if err != nil {
+		return nil, err
+	}
 
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
