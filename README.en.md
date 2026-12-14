@@ -165,7 +165,7 @@ Open `http://localhost:5173`. `make help` lists every command.
 - The contract is `api/openapi.yaml`. After changing it run `make generate`, which regenerates the Go server interface and the TypeScript client. Do not hand-edit files marked `DO NOT EDIT`.
 - Database-backed Go tests read `TEST_DATABASE_URL` and are skipped without it; `make test` sets it up from the database in `.env`.
 - Layout: `api/` the contract, `apps/server/` the Go API, `apps/web/` the React app, `packages/api-client/` the generated typed client, `deploy/` production files, `design/` the logo.
-- Architecture, the boundary between the two design systems and the detailed behaviour of each feature are written down in **[AGENTS.md](AGENTS.md)** (in Chinese). Read it before changing code.
+- Start with **[AGENTS.md](AGENTS.md)**. UI changes must follow the relevant [user interface](docs/design/frontend-ui-ux.md) or [admin interface](docs/design/admin-ui-ux.md) guidelines. For changes to application logic, read the relevant [feature design notes](docs/design/README.md). These documents are in Chinese.
 
 ## 🧱 Tech stack
 

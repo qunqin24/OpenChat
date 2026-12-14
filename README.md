@@ -164,7 +164,7 @@ make check   # lint + test + build（CI 还会另查生成的代码是否最新�
 - 契约在 `api/openapi.yaml`，改完运行 `make generate`，会重新生成 Go 服务端接口和 TypeScript 客户端；标了 `DO NOT EDIT` 的文件不要手改。
 - 带数据库的 Go 测试读取 `TEST_DATABASE_URL`，没有就跳过；`make test` 会基于 `.env` 里的数据库自动设置。
 - 目录：`api/` 契约，`apps/server/` Go API，`apps/web/` React 前端，`packages/api-client/` 生成的类型化客户端，`deploy/` 生产部署文件，`design/` 标志。
-- 架构约定、两套设计系统的边界、各项功能的行为细节都写在 **[AGENTS.md](AGENTS.md)**，改代码前请先读它。
+- 改代码前请先读 **[AGENTS.md](AGENTS.md)**。界面改动遵守对应的[前台 UI/UX](docs/design/frontend-ui-ux.md)或[后台 UI/UX](docs/design/admin-ui-ux.md)规范，业务改动参阅[功能设计](docs/design/README.md)。
 
 ## 🧱 技术栈
 

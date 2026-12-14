@@ -1,6 +1,6 @@
 # 代码约定与设计取舍
 
-这里放「读代码看不出来、AGENTS.md 又没有展开」的约定和理由：为什么这么写，改动时哪些地方要一起动。必须遵守的规则在 [AGENTS.md](../AGENTS.md)，各功能的完整设计在 [design/](design/README.md)，这里不重复它们；写到的地方会指过去。
+[仓库指引](../AGENTS.md) 列出全局规则。以下说明跨模块的实现约定和理由，各功能的具体限制见[设计索引](design/README.md)。
 
 本文不放目录地图（会过时，直接看代码），也不放某个功能的流程。每条都对着磁盘上的代码核对过；动到相关代码时顺手更新这里。
 
@@ -8,9 +8,9 @@
 
 ### 契约、生成物与路由
 
-- `api/openapi.yaml` 是契约的唯一真相源，同时生成 Go 一侧（`internal/api/openapi.gen.go`）和 TypeScript 一侧（`packages/api-client/src/schema.d.ts`）。契约改动在编译期而不是运行期暴露。生成物的规矩见 AGENTS.md 的「生成的代码」；CI 重新生成后 `git diff --exit-code`，不同步即失败。
+- `api/openapi.yaml` 是契约的唯一真相源，同时生成 Go 一侧（`internal/api/openapi.gen.go`）和 TypeScript 一侧（`packages/api-client/src/schema.d.ts`）。契约改动在编译期而不是运行期暴露。`openapi-typescript` 需要 JS 版编译器，TypeScript 锁定 5.9.3。生成命令见[生成的代码](../AGENTS.md#生成的代码)；CI 重新生成后 `git diff --exit-code`，不同步即失败。
 - 路由在 `internal/api/router.go` 手工挂载，不用 `HandlerFromMux`：每个端点的保护级别（公开 / `Require` / `Require`+`RequireAdmin`）集中可见，新端点必须被有意识地放进某个组，不会因为「忘了挂」而继承公开。生成的 `ServerInterfaceWrapper` 仍负责解析参数，解析失败由 `ErrorHandlerFunc` 统一回 400 `invalid_request`。包装器方法名是 `operationId` 的导出形式（`listMessages` → `wrapper.ListMessages`）。
-- `RequireAdmin` 必须挂在 `Require` 里面（它假设上下文里已有用户），非管理员回 404 而不是 403，理由见 AGENTS.md：403 等于确认了管理面板存在。
+- `RequireAdmin` 必须挂在 `Require` 里面（它假设上下文里已有用户），非管理员回 404 而不是 403，避免泄露管理面板的存在。
 - 没有全局超时，`http.Server` 也不设 `WriteTimeout`（`cmd/openchat/main.go` 里有注释）：事件流要和页面一样长地开着。别加，会把事件流切断。
 
 ### 错误处理
@@ -65,13 +65,17 @@ code 用 snake_case。前端要给用户看的 code 要在 `features/auth/http.t
 
 ### 迁移
 
-迁移用 goose，嵌进二进制（`go:embed`）、启动时执行，所以发布不需要单独的迁移步骤；每条迁移在事务里跑，失败回滚。新迁移的编号规则见 AGENTS.md（用 `make migration`，别手写编号）。
+迁移用 goose，嵌进二进制（`go:embed`）、启动时执行，所以发布不需要单独的迁移步骤；每条迁移在事务里跑，失败回滚。编号顺序和 CI 检查见[加迁移](tasks.md#加迁移)。
 
 ### 日志
 
 日志行带 ctx（AGENTS.md）。密码、token 原文不进日志也不进错误信息；`.env` 不入库，新的密钥只以占位形式写进 `.env.example`。
 
 ## 前端
+
+`packages/chat-core` 只放与平台无关的逻辑，ESLint 禁止依赖 React 和浏览器全局对象。`useDisplayTitle`、`newChatState` 和 Zustand store 的 `create` 等留在各自的应用里。
+
+网页的模型和渠道标志复用 `components/model-icon.tsx` 的 `ModelIcon`。品牌映射在 `packages/chat-core/src/model-icons.ts`，由 `scripts/sync-model-icons.mjs` 从 `@lobehub/icons-static-svg` 同步本地 SVG。
 
 ### API 调用
 
@@ -85,19 +89,14 @@ code 用 snake_case。前端要给用户看的 code 要在 `features/auth/http.t
 
 `lib/query.ts`：`staleTime` 30 秒、`gcTime` 5 分钟、`refetchOnWindowFocus: false`；重试：服务端明确拒绝的请求（`OpenChatError` 且状态码 < 500）永不重试，其余最多重试 2 次；mutation 不重试。所有查询和变更的失败都会经 `setErrorListener` 登记的一个监听器（`main.tsx`），所以会话结束这类全局性的事只在一处处理；不经查询缓存的网络调用要自己 `reportError`。
 
-### 表单与表格
+### 两套设计系统
 
-- 登录注册页手写校验（`chat-core/src/auth-validation.ts`，网页和 App 共用），校验器返回 locale key 而不是文字。
-- 后台表单用 react-hook-form + zod（`ui/form.tsx` 一套）。zod schema 在组件内构建：错误消息要 `t()`，且规则可能依赖组件状态（`users-action-dialog` 的密码规则取决于新建还是编辑）。监听字段用 `useWatch`，不用 `form.watch()`（源码注释的理由：后者每次返回新函数，React compiler 没法围着它做 memo）。
-- 服务端的字段错误进表单：后台直接调 `/admin/...` 的表单读 `OpenChatError.field`，按字段挑译文再 `form.setError(field, ...)`（`users-action-dialog.tsx`，译文不取服务端 `message`）；设置页的资料、密码表单走 `features/auth` 的 `AuthFieldError.field` 和 `key`。没有字段的错误走 toast。
-- 后台表格是服务端分页：`getRowId` 必须是记录 id，选中状态才能挺过重新获取；列的译名要同时放在 header 渲染里和 `meta.title`（列显隐菜单读不到 header，会回退成裸列 id）；表格状态与 URL 同步靠 `hooks/use-table-url-state.ts`。
+凡涉及 UI/UX 的改动，先读并遵守对应规范。只改一侧只读该侧规范，同时影响两侧时分别检查。
 
-### 两套设计系统的补充
+- [前台 UI/UX](design/frontend-ui-ux.md) 规定聊天、认证、个人设置的组件、样式和交互。
+- [后台 UI/UX](design/admin-ui-ux.md) 规定管理页面、表单、表格、弹层和 shadcn 组件用法。
 
-规则本体在 AGENTS.md「两套设计系统」。补充两点：
-
-- **`focus.css` 的 `:focus-visible` 只作用于聊天/登录/菜单这些 `--n-*` 表面**（`.chat-ui`、`.n-auth`、`.n-menu`）。shadcn 组件自带 focus ring，全局化就会叠成双环。
-- `chat-theme.css` 现在是本地文件，就地修改；其他聊天样式表在它之后导入，同一属性只放在一处（该文件头部的说明），不要在两处各写一遍。
+`make lint` 和 CI 检查聊天与认证组件的导入，以及后台对聊天样式的引用。检查命令见两份规范末尾。自动检查只覆盖部分边界，仍要在实际界面核对样式和交互。
 
 ### i18n
 

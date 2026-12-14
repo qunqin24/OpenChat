@@ -1,6 +1,6 @@
 # 已知坑（agent 易错清单）
 
-按「踩过的坑」和「容易犯的错」组织，每条都对应代码里的真实机制。必须遵守的规则在 [AGENTS.md](../AGENTS.md)，这里偏向「为什么会出错、出了什么症状」。
+按「踩过的坑」和「容易犯的错」组织，每条都对应代码里的真实机制。通用规则见[仓库指引](../AGENTS.md)，具体约束见[功能设计](design/README.md)。
 
 ## 生成物
 
@@ -56,5 +56,5 @@
   - 上报：[anthropics/anthropic-sdk-python#1960](https://github.com/anthropics/anthropic-sdk-python/issues/1960)、[anthropics/claude-code#96439](https://github.com/anthropics/claude-code/issues/96439)。
   - 排查经过：先怀疑过中转、OpenResty、浏览器到服务端的网络、思考摘要，都排除了。证据是在 Anthropic 适配器读 HTTP 响应体的地方记录每次 `Read` 的时间：数据进来时就已经成块。之后把那次请求原样发给官方，并逐项改动（工具结果改成文字、关思考、降低思考强度、换模型）。
   - 怎么认：服务端日志 `model stream paused`（上游停 3 秒以上才记，`agent/execution.go` 的 `noticePause`），以及用量里 `first_token_ms` 很大、而输出 token 多得不像那点时间写得出来。
-  - **别在我们这边「修」**：把工具轮改写成普通文字能绕开它，但会让网页内容以用户的名义出现在上下文里（提示注入更容易），还会改掉之前的消息、让思考块签名失效（AGENTS.md 的思考块一节）。能做的只在显示上：停住时显示「仍在生成…」，到的一大段按之前的速度流出（[聊天页与前端约定](design/frontend-chat.md)的「流式文字的显现」）。
+  - **别在我们这边「修」**：把工具轮改写成普通文字能绕开它，但会让网页内容以用户的名义出现在上下文里（提示注入更容易），还会改掉之前的消息、让思考块签名失效（见[思考块与工具调用](design/conversations.md#思考块与工具调用)）。能做的只在显示上：停住时显示「仍在生成…」，到的一大段按之前的速度流出（[聊天页与前端约定](design/frontend-chat.md)的「流式文字的显现」）。
 - 上游在回答中途停几秒、再一次补发，其他模型也会有（2026-11 线上 GPT-6.1 Terra 停过 9.4 秒和 12 秒），只是没有固定的触发条件。看到「一大段冒出来」，先查 `model stream paused` 日志，再去怀疑我们的推送和显示。
