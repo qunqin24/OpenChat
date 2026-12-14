@@ -37,7 +37,7 @@ const catalogCheckEvery = time.Hour
 // party could hold up; a failure is logged, recorded (the panel shows it), and
 // retried at the next check or from the panel.
 func (s *Server) StartCatalogRefresh(ctx context.Context) {
-	go func() {
+	s.bg.goLoop(ctx, "catalog refresh", func(ctx context.Context) {
 		check := func() {
 			if _, err := s.catalogSyncer().RefreshIfStale(ctx); err != nil && ctx.Err() == nil {
 				slog.WarnContext(ctx, "catalog refresh", "error", err)
@@ -54,7 +54,7 @@ func (s *Server) StartCatalogRefresh(ctx context.Context) {
 				check()
 			}
 		}
-	}()
+	})
 }
 
 func (s *Server) GetCatalogStatus(w http.ResponseWriter, r *http.Request) {
@@ -196,6 +196,14 @@ func (s *Server) ListCatalogModels(w http.ResponseWriter, r *http.Request, param
 		// Always a list, never absent: "no channel serves this" is an answer,
 		// and a missing field would read as "not asked".
 		channels := byModel[row.ModelID]
+		if model.Settings.Kind == ModelKindText && model.Settings.ToolCall {
+			for _, channel := range channels {
+				if resolveSearchTool(model.Settings.NativeSearchTool, channel.AutoNativeSearchTool, channel.NativeSearchTools) != NativeSearchOff {
+					model.NativeWebSearch = true
+					break
+				}
+			}
+		}
 		if channels == nil {
 			channels = []ModelChannel{}
 		}
@@ -276,10 +284,13 @@ func (s *Server) channelsByModel(
 
 	byModel := make(map[string][]ModelChannel, len(ids))
 	for _, c := range channels {
+		automatic, tools := nativeSearchOptions(ChannelType(c.Type), c.ApiFormat, c.ModelID)
 		byModel[c.ModelID] = append(byModel[c.ModelID], ModelChannel{
-			Id:      c.ID,
-			Name:    c.Name,
-			Enabled: c.Enabled,
+			AutoNativeSearchTool: automatic,
+			NativeSearchTools:    tools,
+			Id:                   c.ID,
+			Name:                 c.Name,
+			Enabled:              c.Enabled,
 		})
 	}
 	return byModel, nil

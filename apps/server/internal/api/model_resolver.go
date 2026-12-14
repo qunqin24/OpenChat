@@ -17,6 +17,7 @@ import (
 	"github.com/qunqin24/openchat/apps/server/internal/providers/anthropic"
 	"github.com/qunqin24/openchat/apps/server/internal/providers/gemini"
 	"github.com/qunqin24/openchat/apps/server/internal/providers/openai"
+	"github.com/qunqin24/openchat/apps/server/internal/secrets"
 )
 
 // ModelResolver turns a run's pinned channel and model into a client speaking
@@ -26,13 +27,24 @@ import (
 // table does: which protocol a vendor speaks and where its default endpoint is
 // are this package's facts, and the agent layer only ever sees llm.ModelClient.
 type ModelResolver struct {
-	q *sqlc.Queries
+	q       *sqlc.Queries
+	secrets *secrets.Box
 }
 
 var _ agent.ModelResolver = (*ModelResolver)(nil)
 
 func NewModelResolver(pool *pgxpool.Pool) *ModelResolver {
 	return &ModelResolver{q: sqlc.New(pool)}
+}
+
+// UseSecrets configures the box used to decrypt stored channel API keys.
+func (m *ModelResolver) UseSecrets(box *secrets.Box) *ModelResolver {
+	m.secrets = box
+	return m
+}
+
+func (s *Server) modelResolver() *ModelResolver {
+	return NewModelResolver(s.pool).UseSecrets(s.secrets)
 }
 
 func (m *ModelResolver) Client(ctx context.Context, channelID *uuid.UUID, modelID string) (llm.ModelClient, error) {
@@ -52,14 +64,29 @@ func (m *ModelResolver) Client(ctx context.Context, channelID *uuid.UUID, modelI
 	if err != nil {
 		return nil, err
 	}
-	client, err := clientFor(channel, modelID, settings.Reasoning)
+	apiKey, err := openCredential(m.secrets, channel.ApiKey)
+	if err != nil {
+		return nil, err
+	}
+	channel.ApiKey = apiKey
+	tool := NativeSearchOff
+	if settings.Kind == catalog.KindText && settings.ToolCall {
+		automatic, compatible := nativeSearchOptions(ChannelType(channel.Type), channel.ApiFormat, modelID)
+		tool = resolveSearchTool(NativeSearchTool(settings.NativeSearchTool), automatic, compatible)
+	}
+	client, err := clientFor(channel, modelID, settings.Reasoning, tool)
 	if err != nil {
 		return nil, err
 	}
 	wire, _ := wireForModel(ChannelType(channel.Type), channel.ApiFormat, modelID)
 	// Any model can leak its tool-call markup as text; DeepSeek's do (see
 	// llm.HideToolMarkup). It is hidden, never executed.
-	return &catalogShaped{inner: llm.HideToolMarkup(client), settings: settings, anthropic: wire == wireAnthropic}, nil
+	return &catalogShaped{
+		inner:        llm.HideToolMarkup(client),
+		settings:     settings,
+		anthropic:    wire == wireAnthropic,
+		nativeSearch: tool != NativeSearchOff,
+	}, nil
 }
 
 // A Messages API request is given max_tokens from the catalogue's output limit,
@@ -77,10 +104,13 @@ func (m *ModelResolver) Client(ctx context.Context, channelID *uuid.UUID, modelI
 // not allow. An output limit the operator set goes with every request; the
 // catalogue's own goes only where the protocol requires one.
 type catalogShaped struct {
-	inner     llm.ModelClient
-	settings  catalog.Settings
-	anthropic bool
+	inner        llm.ModelClient
+	settings     catalog.Settings
+	anthropic    bool
+	nativeSearch bool
 }
+
+func (c *catalogShaped) SupportsNativeSearch() bool { return c.nativeSearch }
 
 var _ agent.ToolCapable = (*catalogShaped)(nil)
 
@@ -99,6 +129,7 @@ func (c *catalogShaped) Stream(ctx context.Context, req llm.Request, emit func(l
 		}
 		req.Options.Reasoning = profile.Options(r.Effort)
 	}
+	req.NativeWebSearch = req.NativeWebSearch && c.nativeSearch
 	if !c.settings.ToolCall {
 		req.Tools = nil
 	}
@@ -128,7 +159,7 @@ func (c *catalogShaped) Stream(ctx context.Context, req llm.Request, emit func(l
 //
 // thinks is whether the model reasons, which the Responses API needs to know
 // before it is sent the parameters that only a reasoning model accepts.
-func clientFor(channel sqlc.Channel, modelID string, thinks bool) (llm.ModelClient, error) {
+func clientFor(channel sqlc.Channel, modelID string, thinks bool, tool NativeSearchTool) (llm.ModelClient, error) {
 	kind := ChannelType(channel.Type)
 	wire, ok := wireForModel(kind, channel.ApiFormat, modelID)
 	if !ok {
@@ -155,8 +186,11 @@ func clientFor(channel sqlc.Channel, modelID string, thinks bool) (llm.ModelClie
 	case wireGemini:
 		return gemini.New(gemini.Config{Provider: provider, BaseURL: baseURL, APIKey: channel.ApiKey})
 	case wireResponses:
-		return openai.NewResponses(openai.Config{Provider: provider, BaseURL: baseURL, APIKey: channel.ApiKey,
-			Headers: headers, SessionHeader: sessionHeader, Reasoning: thinks, SendUser: channel.SendUserID})
+		return openai.NewResponses(openai.Config{
+			Provider: provider, BaseURL: baseURL, APIKey: channel.ApiKey,
+			Headers: headers, SessionHeader: sessionHeader, Reasoning: thinks, SendUser: channel.SendUserID,
+			SearchPreview: tool == NativeSearchPreview,
+		})
 	default:
 		return openai.New(openai.Config{Provider: provider, BaseURL: baseURL, APIKey: channel.ApiKey,
 			Headers: headers, SessionHeader: sessionHeader, Compat: compatFor(kind), SendUser: channel.SendUserID})

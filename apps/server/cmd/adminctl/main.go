@@ -23,7 +23,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 
+	"github.com/qunqin24/openchat/apps/server/internal/api"
 	"github.com/qunqin24/openchat/apps/server/internal/auth"
+	"github.com/qunqin24/openchat/apps/server/internal/secrets"
 )
 
 func main() {
@@ -31,12 +33,51 @@ func main() {
 	name := flag.String("name", "", "display name (defaults to the local part of the address)")
 	password := flag.String("password", "", "new password")
 	role := flag.String("role", "admin", "admin or user")
+	reencrypt := flag.Bool("reencrypt-secrets", false, "encrypt any legacy plaintext external API keys in the database")
+	dataDir := flag.String("data-dir", "./data", "directory holding secret.key when OPENCHAT_SECRET_KEY is not set")
 	flag.Parse()
 
-	if err := run(*email, *name, *password, *role); err != nil {
+	var err error
+	if *reencrypt {
+		err = runReencrypt(*dataDir)
+	} else {
+		err = run(*email, *name, *password, *role)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "adminctl:", err)
 		os.Exit(1)
 	}
+}
+
+func runReencrypt(dataDir string) error {
+	for _, path := range []string{".env", "../../.env"} {
+		_ = godotenv.Load(path)
+	}
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		return fmt.Errorf("DATABASE_URL is not set (looked in the environment and .env)")
+	}
+	box, source, err := secrets.LoadExisting(dataDir)
+	if err != nil {
+		return err
+	}
+	if !box.Ready() {
+		return secrets.ErrNoKey
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	report, err := api.ReencryptCredentials(ctx, pool, box)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("reencrypted using key (%s): channels=%d settings=%d already_encrypted=%d\n",
+		source, report.ChannelsEncrypted, report.SettingsEncrypted, report.AlreadyEncrypted)
+	return nil
 }
 
 func run(email, name, password, role string) error {

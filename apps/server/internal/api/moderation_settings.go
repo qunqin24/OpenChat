@@ -18,6 +18,7 @@ import (
 	"github.com/qunqin24/openchat/apps/server/internal/auth"
 	"github.com/qunqin24/openchat/apps/server/internal/db/sqlc"
 	"github.com/qunqin24/openchat/apps/server/internal/httpx"
+	"github.com/qunqin24/openchat/apps/server/internal/secrets"
 )
 
 // The content moderation settings (admin → system → moderation), each its own
@@ -119,6 +120,10 @@ var moderationKeys = []string{
 // modeRead says whether the mode was among it): the check refuses a message
 // when the settings are not all readable, unless the mode that was read is off.
 func loadModeration(ctx context.Context, q *sqlc.Queries) (moderationConfig, error) {
+	return loadModerationWithSecrets(ctx, q, nil)
+}
+
+func loadModerationWithSecrets(ctx context.Context, q *sqlc.Queries, box *secrets.Box) (moderationConfig, error) {
 	c := defaultModerationConfig()
 	rows, err := q.GetSettings(ctx, moderationKeys)
 	if err != nil {
@@ -138,7 +143,10 @@ func loadModeration(ctx context.Context, q *sqlc.Queries) (moderationConfig, err
 				}
 			}
 		case settingModerationOpenAIKey:
-			err = json.Unmarshal(row.Value, &c.OpenAIKey)
+			var raw string
+			if err = json.Unmarshal(row.Value, &raw); err == nil {
+				c.OpenAIKey, err = openCredential(box, raw)
+			}
 		case settingModerationOpenAIBaseURL:
 			err = json.Unmarshal(row.Value, &c.OpenAIBaseURL)
 		case settingModerationModel:
@@ -196,7 +204,7 @@ func (c moderationConfig) toSettings() ModerationSettings {
 }
 
 func (s *Server) GetModerationSettings(w http.ResponseWriter, r *http.Request) {
-	c, err := loadModeration(r.Context(), s.q)
+	c, err := loadModerationWithSecrets(r.Context(), s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -241,7 +249,10 @@ func (s *Server) UpdateModerationSettings(w http.ResponseWriter, r *http.Request
 			return err
 		}
 		var err error
-		if c, err = loadModeration(ctx, q); err != nil {
+		if c, err = loadModerationWithSecrets(ctx, q, s.secrets); err != nil {
+			if errors.Is(err, errSecretKeyMissing) {
+				return errSecretKeyMissing
+			}
 			// A stored value that no longer parses must not stop the operator from
 			// replacing it: start from the defaults over what does.
 			slog.WarnContext(ctx, "moderation settings unreadable; the change starts from the defaults", "error", err)
@@ -253,7 +264,7 @@ func (s *Server) UpdateModerationSettings(w http.ResponseWriter, r *http.Request
 		if err := s.checkModerationMode(ctx, c); err != nil {
 			return err
 		}
-		return saveModeration(ctx, q, c)
+		return saveModerationWithSecrets(ctx, q, s.secrets, c)
 	})
 	if err != nil {
 		httpx.Fail(w, r, err)
@@ -363,12 +374,20 @@ func (s *Server) checkModerationMode(ctx context.Context, c moderationConfig) er
 // saveModeration writes every setting. The caller's transaction is what makes
 // them one change.
 func saveModeration(ctx context.Context, q *sqlc.Queries, c moderationConfig) error {
+	return saveModerationWithSecrets(ctx, q, nil, c)
+}
+
+func saveModerationWithSecrets(ctx context.Context, q *sqlc.Queries, box *secrets.Box, c moderationConfig) error {
+	storedKey, err := sealCredential(box, c.OpenAIKey)
+	if err != nil {
+		return err
+	}
 	for _, set := range []struct {
 		key   string
 		value any
 	}{
 		{settingModerationMode, string(c.Mode)},
-		{settingModerationOpenAIKey, c.OpenAIKey},
+		{settingModerationOpenAIKey, storedKey},
 		{settingModerationOpenAIBaseURL, c.OpenAIBaseURL},
 		{settingModerationModel, c.Model},
 		{settingModerationCategories, categoriesOrEmpty(c.Categories)},

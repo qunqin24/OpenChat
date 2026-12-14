@@ -126,6 +126,7 @@ func TestStorageSettingsHandlers(t *testing.T) {
 	}
 	sw := storage.NewSwitch(key)
 	server := NewServer(&config.Config{}, pool, sw, nil)
+	server.UseSecrets(newTestBox(t))
 
 	dir := filepath.Join(t.TempDir(), "files")
 	get := func() (StorageSettings, string) {

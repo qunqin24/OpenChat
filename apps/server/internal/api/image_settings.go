@@ -411,6 +411,12 @@ func (s *Server) makePictures(ctx context.Context, job pictureJob) (madePictures
 			last = err
 			continue
 		}
+		apiKey, err := openCredential(s.secrets, channel.ApiKey)
+		if err != nil {
+			last = err
+			continue
+		}
+		channel.ApiKey = apiKey
 		client, err := imageClientFor(channel, job.modelID)
 		if err != nil {
 			last = err

@@ -12,6 +12,7 @@ import (
 	"github.com/qunqin24/openchat/apps/server/internal/db/sqlc"
 	"github.com/qunqin24/openchat/apps/server/internal/genui"
 	"github.com/qunqin24/openchat/apps/server/internal/memory"
+	"github.com/qunqin24/openchat/apps/server/internal/secrets"
 	"github.com/qunqin24/openchat/apps/server/internal/skills"
 	"github.com/qunqin24/openchat/apps/server/internal/tools"
 )
@@ -20,22 +21,30 @@ import (
 // administrator changing the search settings — the key, the switch, the
 // blocklist — reaches runs already in progress at their next request.
 func NewToolSource(pool *pgxpool.Pool) agent.ToolSource {
+	return NewToolSourceWithSecrets(pool, nil)
+}
+
+// NewToolSourceWithSecrets is NewToolSource with a secrets box for decrypting
+// stored web-search and web-fetch API keys.
+func NewToolSourceWithSecrets(pool *pgxpool.Pool, box *secrets.Box) agent.ToolSource {
 	q := sqlc.New(pool)
 	notes := memory.NewStore(pool)
 	return func(ctx context.Context) []agent.Tool {
-		config, key, err := loadWebSearch(ctx, q)
+		config, key, err := activeWebSearch(ctx, q, box)
 		if err != nil {
 			slog.WarnContext(ctx, "read web search settings", "error", err)
+			config.Enabled = false
 		}
 		search := config.searchConfig()
-		reading, readerKey, err := loadWebFetch(ctx, q)
+		reading, readerKey, err := loadWebFetchWithSecrets(ctx, q, box)
 		if err != nil {
 			slog.WarnContext(ctx, "read web fetch settings", "error", err)
 		}
 		available := []agent.Tool{reading.tool(readerKey, search.Blocklist)}
 		// A sub-agent searches and reads the web, and nothing else from here:
 		// it cannot ask the person anything, and has no memory of theirs.
-		if scope, ok := agent.ScopeFrom(ctx); ok && scope.Subagent() {
+		scope, _ := agent.ScopeFrom(ctx)
+		if scope.Subagent() {
 			// A deep research's researcher gets short excerpts, whatever the
 			// site's setting: with page text in every result it read the
 			// excerpts and opened almost nothing (research.go, researcherGuide).
@@ -43,9 +52,7 @@ func NewToolSource(pool *pgxpool.Pool) agent.ToolSource {
 			if researchPhaseOf(ctx, q) == phaseResearcher {
 				researcher.Compression = tools.CompressSnippet
 			}
-			if searcher := config.cachedSearcher(key, q); config.Enabled && searcher != nil {
-				available = append([]agent.Tool{tools.WebSearch{Searcher: searcher, Config: researcher}}, available...)
-			}
+			available = config.offerSearch(scope, key, q, researcher, available)
 			// And the skills its launch named, if any.
 			if only := subagentSkills(ctx, q, scope); len(only) > 0 {
 				available = append(available, tools.Skill{Notes: notes, Skills: skills.NewStore(pool), Only: only})
@@ -90,10 +97,7 @@ func NewToolSource(pool *pgxpool.Pool) agent.ToolSource {
 				available = append(available, tools.Skill{Notes: notes, Skills: skills.NewStore(pool)})
 			}
 		}
-		if searcher := config.cachedSearcher(key, q); config.Enabled && searcher != nil {
-			available = append([]agent.Tool{tools.WebSearch{Searcher: searcher, Config: search}}, available...)
-		}
-		return available
+		return config.offerSearch(scope, key, q, search, available)
 	}
 }
 
@@ -127,6 +131,10 @@ func NewModalities(pool *pgxpool.Pool) func(ctx context.Context, modelID string)
 // conversation's snapshot (memory.Snapshot), taken at its first run: they do not
 // change between its turns however the user edits them meanwhile.
 func NewSystemPrompt(pool *pgxpool.Pool) func(context.Context, time.Time, []agent.Tool) string {
+	return NewSystemPromptWithSecrets(pool, nil)
+}
+
+func NewSystemPromptWithSecrets(pool *pgxpool.Pool, box *secrets.Box) func(context.Context, time.Time, []agent.Tool) string {
 	q := sqlc.New(pool)
 	notes := memory.NewStore(pool)
 	catalog := genui.Load()
@@ -145,7 +153,11 @@ func NewSystemPrompt(pool *pgxpool.Pool) func(context.Context, time.Time, []agen
 			}
 			return prompt
 		}
-		prompt := basePrompt(offered)
+		genUI, err := boolSetting(ctx, q, settingGenerativeUI)
+		if err != nil {
+			slog.WarnContext(ctx, "read generative_ui setting", "error", err)
+		}
+		prompt := basePromptWithGenUI(offered, genUI)
 		if offersTool(offered, toolImageGenerate) {
 			prompt += imageGuide
 		}
@@ -164,14 +176,10 @@ func NewSystemPrompt(pool *pgxpool.Pool) func(context.Context, time.Time, []agen
 		case phaseResearch:
 			prompt += "\n\n" + researchGuide
 		}
-		on, err := boolSetting(ctx, q, settingGenerativeUI)
-		if err != nil {
-			slog.WarnContext(ctx, "read generative_ui setting", "error", err)
-		}
-		if on {
+		if genUI {
 			// With image search on, pictures are described for the server to
 			// find (pictures.go); off, they are addresses a source listed.
-			if imageSearchOn(ctx, q) {
+			if imageSearchOnWithSecrets(ctx, q, box) {
 				prompt += "\n\n" + describedPictures
 			} else {
 				prompt += "\n\n" + components
@@ -327,6 +335,9 @@ func offersTool(offered []agent.Tool, name string) bool {
 // the news, a gap filled from memory - and from how ChatGPT says it searches.
 func webGuide(names map[string]bool) string {
 	var b strings.Builder
+	if names["native_web_search"] {
+		b.WriteString("\n\n## Searching the web\nUse your built-in web search for recent facts, uncertain claims, or explicit requests to search. Prefer current primary sources and cite them with links. Do not search for rewriting, translation or other work that needs no outside facts.")
+	}
 	if names["web_search"] {
 		b.WriteString("\n\n## Searching the web\n" +
 			"Search with web_search whenever the answer depends on something that changes or that you may not " +
@@ -356,6 +367,10 @@ func webGuide(names map[string]bool) string {
 }
 
 func basePrompt(offered []agent.Tool) string {
+	return basePromptWithGenUI(offered, false)
+}
+
+func basePromptWithGenUI(offered []agent.Tool, genUI bool) string {
 	var b strings.Builder
 	b.WriteString("You are OpenChat, a helpful assistant. " +
 		"A user message may begin with a line like [Date: 2026-01-31], the day it was sent, or, when it comes an " +
@@ -381,13 +396,25 @@ func basePrompt(offered []agent.Tool) string {
 		"- Match the form to the question. A short or conversational question gets a short, direct answer in " +
 		"plain sentences, with no headings or lists.\n" +
 		"- Put the answer first, then the explanation.\n" +
-		"- In a longer answer that covers several distinct parts, give each part a short heading (## or ###).\n" +
-		"- Use a table when comparing several items across the same attributes, and a list for parallel " +
-		"points, steps or options; keep prose for reasoning that flows.\n" +
-		"- Keep paragraphs short: a few sentences on one idea each.\n" +
-		"- Bold sparingly, for the one or two things the reader must not miss, not the start of every " +
-		"paragraph or list item.\n" +
-		"- Do not pile numbers into a sentence; when there are many figures, a table or list carries them better.\n" +
+		"- In a longer answer that covers several distinct parts, give each part a short heading (## or ###).\n")
+	if genUI {
+		b.WriteString("- Use a Markdown table when comparing several items across the same attributes. Use a list " +
+			"for simple parallel points, or the interface components defined below when cards, steps, timelines, " +
+			"key figures, or charts make the structure clearer; keep prose for reasoning that flows.\n" +
+			"- Keep paragraphs short: a few sentences on one idea each.\n" +
+			"- Bold sparingly, for the one or two things the reader must not miss, not the start of every " +
+			"paragraph or list item.\n" +
+			"- Do not pile numbers into a sentence; when there are many figures, a Markdown table, Stat cards, or " +
+			"a Chart carries them better.\n")
+	} else {
+		b.WriteString("- Use a table when comparing several items across the same attributes, and a list for parallel " +
+			"points, steps or options; keep prose for reasoning that flows.\n" +
+			"- Keep paragraphs short: a few sentences on one idea each.\n" +
+			"- Bold sparingly, for the one or two things the reader must not miss, not the start of every " +
+			"paragraph or list item.\n" +
+			"- Do not pile numbers into a sentence; when there are many figures, a table or list carries them better.\n")
+	}
+	b.WriteString(
 		// The page renders $$…$$ as math, inline or on its own line. Single
 		// dollars stay text there - answers quote prices - so a formula needs
 		// the doubled form. A sentence of its own at the top was not enough:
@@ -395,9 +422,9 @@ func basePrompt(offered []agent.Tool) string {
 		// page now also reads plain single-dollar TeX (lib/inline-math.ts),
 		// but only what is unmistakably TeX.
 		"- Math, even a single symbol inside a sentence, goes between double dollar signs: write $$\\alpha$$, " +
-		"$$x^2$$ or $$\\frac{1}{2}$$, never $\\alpha$. Single dollar signs are shown as plain text, so " +
-		"a formula written with them appears to the reader as raw LaTeX. Put a formula that stands on its own " +
-		"on a line by itself.")
+			"$$x^2$$ or $$\\frac{1}{2}$$, never $\\alpha$. Single dollar signs are shown as plain text, so " +
+			"a formula written with them appears to the reader as raw LaTeX. Put a formula that stands on its own " +
+			"on a line by itself.")
 
 	names := map[string]bool{}
 	for _, tool := range offered {
@@ -420,7 +447,7 @@ func basePrompt(offered []agent.Tool) string {
 		// The browser costs more than a search or a read, and a page is
 		// written by anyone: the user's wishes stand above what it says.
 		b.WriteString("\n\n## The browser\n" +
-			"The user opened a web browser for this conversation (the browser tool). Prefer web_search and " +
+			"The user opened a web browser for this conversation (the browser tool). Prefer web search and " +
 			"web_fetch for finding and reading pages: they are faster. Use the browser when they cannot do it - a " +
 			"page that shows its content only with JavaScript, content behind a click, a site's own search or " +
 			"filters - or when the user asks you to do something on a site. Work from the latest result's refs; " +

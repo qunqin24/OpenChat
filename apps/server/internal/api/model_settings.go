@@ -36,9 +36,24 @@ func (s *Server) UpdateModelSettings(w http.ResponseWriter, r *http.Request, mod
 		return
 	}
 
+	if tool := body.NativeSearchTool; tool != nil && *tool != NativeSearchAuto && *tool != NativeSearchOff {
+		channels, err := s.q.ListChannelsServingModels(r.Context(), []string{modelId})
+		if err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+		if !slices.ContainsFunc(channels, func(c sqlc.ListChannelsServingModelsRow) bool {
+			_, tools := nativeSearchOptions(ChannelType(c.Type), c.ApiFormat, modelId)
+			return slices.Contains(tools, *tool)
+		}) {
+			httpx.Fail(w, r, httpx.NewError(http.StatusBadRequest, "incompatible_native_search_tool", "no configured channel uses this native search protocol"))
+			return
+		}
+	}
+
 	// Nothing left to decide is the same as never having decided: no row, so
 	// the model follows the catalogue the way an untouched one does.
-	if params.Kind == nil && params.Reasoning == nil && params.ToolCall == nil &&
+	if params.Kind == nil && params.Reasoning == nil && params.ToolCall == nil && params.NativeSearchTool == nil &&
 		params.InputModalities == nil && params.ContextLimit == nil && params.InputLimit == nil &&
 		params.OutputLimit == nil && params.ReasoningEfforts == nil && !params.AdminOnly && !params.Capacity.Valid &&
 		!params.ImagePrice.Valid && !params.AudioPrice.Valid {
@@ -90,6 +105,15 @@ func overrideParams(modelID string, body ModelOverride) (sqlc.SaveModelOverrideP
 	}
 	if params.AudioPrice, err = audioPriceParam(body.AudioPrice); err != nil {
 		return params, err
+	}
+	if tool := body.NativeSearchTool; tool != nil {
+		if !tool.Valid() {
+			return params, invalid("invalid_native_search_tool", "unknown native web search tool")
+		}
+		if *tool != NativeSearchAuto {
+			value := string(*tool)
+			params.NativeSearchTool = &value
+		}
 	}
 	if body.Kind != nil {
 		if !body.Kind.Valid() {
@@ -147,6 +171,10 @@ func toModelOverride(row sqlc.ModelOverride) ModelOverride {
 		limit, period, exempt := numberOf(rule.limit), rule.period, rule.exempt
 		out.Capacity, out.CapacityPeriod, out.CapacityAdminExempt = &limit, &period, &exempt
 	}
+	if row.NativeSearchTool != nil {
+		tool := NativeSearchTool(*row.NativeSearchTool)
+		out.NativeSearchTool = &tool
+	}
 	if row.Kind != nil {
 		kind := ModelKind(*row.Kind)
 		out.Kind = &kind
@@ -170,13 +198,14 @@ func toModelOverride(row sqlc.ModelOverride) ModelOverride {
 
 func fromOverrideRow(row sqlc.ModelOverride) catalog.Override {
 	out := catalog.Override{
-		Reasoning:       row.Reasoning,
-		ToolCall:        row.ToolCall,
-		InputModalities: row.InputModalities,
-		ContextLimit:    row.ContextLimit,
-		InputLimit:      row.InputLimit,
-		OutputLimit:     row.OutputLimit,
-		AdminOnly:       row.AdminOnly,
+		NativeSearchTool: row.NativeSearchTool,
+		Reasoning:        row.Reasoning,
+		ToolCall:         row.ToolCall,
+		InputModalities:  row.InputModalities,
+		ContextLimit:     row.ContextLimit,
+		InputLimit:       row.InputLimit,
+		OutputLimit:      row.OutputLimit,
+		AdminOnly:        row.AdminOnly,
 	}
 	if row.Kind != nil {
 		kind := catalog.Kind(*row.Kind)
@@ -265,6 +294,7 @@ func toModelSettings(settings catalog.Settings, levels []llm.ReasoningEffort) Mo
 		modalities = append(modalities, InputModality(m))
 	}
 	return ModelSettings{
+		NativeSearchTool: NativeSearchTool(settings.NativeSearchTool),
 		Kind:             ModelKind(settings.Kind),
 		Reasoning:        settings.Reasoning,
 		ToolCall:         settings.ToolCall,

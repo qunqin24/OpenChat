@@ -76,6 +76,7 @@ type Override struct {
 	Kind             *Kind
 	Reasoning        *bool
 	ToolCall         *bool
+	NativeSearchTool *string
 	InputModalities  []string // nil follows the catalogue; empty is text only
 	ContextLimit     *int64
 	InputLimit       *int64
@@ -86,13 +87,15 @@ type Override struct {
 
 // Settings are how a model is actually offered and called.
 type Settings struct {
-	Kind            Kind
-	Reasoning       bool
-	ToolCall        bool
-	InputModalities []string
-	ContextLimit    int64
-	InputLimit      int64
-	OutputLimit     int64
+	// A model-wide preference. The actual tool depends on the pinned channel.
+	NativeSearchTool string
+	Kind             Kind
+	Reasoning        bool
+	ToolCall         bool
+	InputModalities  []string
+	ContextLimit     int64
+	InputLimit       int64
+	OutputLimit      int64
 	// OutputLimitSet is whether the operator chose the output limit, which is
 	// then sent with every request rather than only where a protocol needs one.
 	OutputLimitSet bool
@@ -108,21 +111,25 @@ type Settings struct {
 // Resolve applies an operator's decisions to the catalogue's.
 func Resolve(d Defaults, o Override) Settings {
 	s := Settings{
-		Kind:            d.Kind,
-		Reasoning:       d.Reasoning,
-		ToolCall:        d.ToolCall,
-		InputModalities: textless(d.InputModalities),
-		ContextLimit:    d.ContextLimit,
-		InputLimit:      d.InputLimit,
-		OutputLimit:     d.OutputLimit,
-		Profile:         d.Profile,
-		AdminOnly:       o.AdminOnly,
+		NativeSearchTool: "auto",
+		Kind:             d.Kind,
+		Reasoning:        d.Reasoning,
+		ToolCall:         d.ToolCall,
+		InputModalities:  textless(d.InputModalities),
+		ContextLimit:     d.ContextLimit,
+		InputLimit:       d.InputLimit,
+		OutputLimit:      d.OutputLimit,
+		Profile:          d.Profile,
+		AdminOnly:        o.AdminOnly,
 	}
 	if o.Kind != nil {
 		s.Kind = *o.Kind
 	}
 	if o.Reasoning != nil {
 		s.Reasoning = *o.Reasoning
+	}
+	if o.NativeSearchTool != nil {
+		s.NativeSearchTool = *o.NativeSearchTool
 	}
 	if o.ToolCall != nil {
 		s.ToolCall = *o.ToolCall

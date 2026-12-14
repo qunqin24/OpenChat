@@ -215,7 +215,8 @@ func (s *Server) UpdateSpeechInputSettings(w http.ResponseWriter, r *http.Reques
 		httpx.Fail(w, r, err)
 		return
 	}
-	if config.Model != "" {
+	// Turning speech input off must still work if the saved model is gone.
+	if config.Model != "" && (config.Enabled || body.Model != nil) {
 		// A transcription model some channel serves, whether or not it has
 		// money left: saving is not transcribing.
 		if _, err := s.transcriptionChannels(ctx, config.Model, asker{staff: true, admin: true, ignoreCap: true}); err != nil {
@@ -351,6 +352,12 @@ func (s *Server) transcribe(ctx context.Context, job transcriptionJob) (string, 
 			last = err
 			continue
 		}
+		apiKey, err := openCredential(s.secrets, channel.ApiKey)
+		if err != nil {
+			last = err
+			continue
+		}
+		channel.ApiKey = apiKey
 		client, err := transcriptionClientFor(channel, job.modelID)
 		if err != nil {
 			last = err

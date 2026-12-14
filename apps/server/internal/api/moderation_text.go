@@ -60,7 +60,7 @@ func noteModerationFailed(ctx context.Context) {
 // moderationLive says whether a text of this person would be looked at now:
 // moderation is on, and they are not an exempt administrator.
 func (s *Server) moderationLive(ctx context.Context, who moderationSubject) bool {
-	cfg, err := loadModeration(ctx, s.q)
+	cfg, err := loadModerationWithSecrets(ctx, s.q, s.secrets)
 	if err != nil {
 		return false
 	}

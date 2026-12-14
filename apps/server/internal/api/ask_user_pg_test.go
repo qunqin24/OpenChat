@@ -259,7 +259,7 @@ func newAskHarness(t *testing.T, w wire, reply func(n int) string) *askHarness {
 		func(context.Context) []agent.Tool { return []agent.Tool{tools.AskUser{}} },
 		agent.Options{SystemPrompt: NewSystemPrompt(pool), PartialInterval: 5 * time.Millisecond})
 	t.Cleanup(func() { _ = runner.Shutdown(context.Background()) })
-	h.server = &Server{pool: pool, q: h.q, runner: runner}
+	h.server = &Server{pool: pool, q: h.q, runner: runner, secrets: newTestBox(t)}
 	return h
 }
 

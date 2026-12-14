@@ -150,7 +150,7 @@ func TestStoreChannelModels(t *testing.T) {
 func TestCreateChannelWithSelectedModels(t *testing.T) {
 	pool := channelTestPool(t)
 	ctx := context.Background()
-	server := &Server{pool: pool, q: sqlc.New(pool)}
+	server := &Server{pool: pool, q: sqlc.New(pool), secrets: newTestBox(t)}
 	body := `{"name":"selected models","type":"openai","apiKey":"write-only-key","models":[
 		{"modelId":"chosen","displayName":"Chosen model","source":"fetched"},
 		{"modelId":"private/model","displayName":"","source":"manual"}

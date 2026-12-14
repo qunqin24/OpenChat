@@ -160,7 +160,7 @@ func TestClassifierContextLimitIsTheSizeOfTheMessage(t *testing.T) {
 	if err := h.pool.QueryRow(context.Background(), `SELECT channel_id FROM channel_models WHERE model_id = $1`, h.model).Scan(&channelID); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := loadModeration(context.Background(), h.q)
+	cfg, err := loadModerationWithSecrets(context.Background(), h.q, h.server.secrets)
 	if err != nil {
 		t.Fatal(err)
 	}

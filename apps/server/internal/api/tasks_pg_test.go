@@ -103,6 +103,339 @@ func TestScheduledTasks(t *testing.T) {
 		}
 	}
 
+	t.Run("failed task and dispatch roll back and retry together", func(t *testing.T) {
+		task := decode(create(alice, daily))
+		t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM scheduled_tasks WHERE id=$1", task.Id) })
+		now := time.Now()
+		if _, err := pool.Exec(ctx, "UPDATE scheduled_tasks SET next_run_at=$1 WHERE id=$2", now.Add(-time.Minute), task.Id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := server.claimDueTasks(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		row, err := q.GetTask(ctx, sqlc.GetTaskParams{ID: task.Id, UserID: alice.ID})
+		if err != nil || row.PendingDispatchID == nil {
+			t.Fatalf("claim: %+v %v", row, err)
+		}
+		const reset = "ALTER TABLE scheduled_tasks DROP CONSTRAINT IF EXISTS reject_task_failure"
+		t.Cleanup(func() { _, _ = pool.Exec(ctx, reset) })
+		if _, err := pool.Exec(ctx, reset); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `ALTER TABLE scheduled_tasks ADD CONSTRAINT reject_task_failure
+			CHECK (last_error IS DISTINCT FROM 'missed') NOT VALID`); err != nil {
+			t.Fatal(err)
+		}
+		// Fail the second update, after the dispatch update has run.
+		server.drainPendingDispatches(ctx, now.Add(2*time.Hour))
+		check := func(wantStatus string, wantPending bool) {
+			t.Helper()
+			var status string
+			var pending bool
+			var taskError, dispatchError *string
+			err := pool.QueryRow(ctx, `SELECT d.status, t.pending_dispatch_id IS NOT NULL, t.last_error, d.last_error
+				FROM scheduled_tasks t JOIN scheduled_task_dispatches d ON d.task_id=t.id
+				WHERE t.id=$1 AND d.id=$2`, task.Id, *row.PendingDispatchID).Scan(&status, &pending, &taskError, &dispatchError)
+			if err != nil || status != wantStatus || pending != wantPending {
+				t.Fatalf("dispatch=%q pending=%v err=%v", status, pending, err)
+			}
+			if wantPending {
+				if taskError != nil || dispatchError != nil {
+					t.Fatal("partial failure state committed")
+				}
+			} else if taskError == nil || dispatchError == nil || *taskError != "missed" || *dispatchError != "missed" {
+				t.Fatal("failure reason missing from task or dispatch after recovery")
+			}
+		}
+		check("pending", true)
+		if _, err := pool.Exec(ctx, reset); err != nil {
+			t.Fatal(err)
+		}
+		server.drainPendingDispatches(ctx, now.Add(2*time.Hour+2*taskDispatchLease))
+		check("failed", false)
+	})
+
+	t.Run("review missed daily after interrupted claim", func(t *testing.T) {
+		task := decode(create(alice, daily))
+		now := time.Now()
+		t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM scheduled_tasks WHERE id=$1", task.Id) })
+		if _, err := pool.Exec(ctx, "UPDATE scheduled_tasks SET next_run_at=$1 WHERE id=$2", now.Add(-time.Minute), task.Id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := server.claimDueTasks(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		server.drainPendingDispatches(ctx, now.Add(2*time.Hour))
+		var state string
+		var count int
+		if err := pool.QueryRow(ctx, "SELECT status FROM scheduled_task_dispatches WHERE task_id=$1", task.Id).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM runs WHERE conversation_id=$1", task.ConversationId).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count > 0 {
+			settle(task.ConversationId)
+		}
+		row, err := q.GetTask(ctx, sqlc.GetTaskParams{ID: task.Id, UserID: alice.ID})
+		if err != nil || row.PendingDispatchID != nil || row.LastError == nil || *row.LastError != "missed" {
+			t.Fatalf("missed turn: %+v, err=%v", row, err)
+		}
+		if count != 0 || state != "failed" {
+			t.Errorf("daily dispatch after 2h: %s with %d runs, want skipped as missed", state, count)
+		}
+	})
+	t.Run("review changed one-off before recovery", func(t *testing.T) {
+		at := time.Now().Add(time.Hour)
+		body := fmt.Sprintf(`{"title":"once","prompt":"old prompt","model":%q,"schedule":{"kind":"once","at":%q,"timeZone":"UTC"}}`, modelID, at.UTC().Format(time.RFC3339))
+		task := decode(create(alice, body))
+		t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM scheduled_tasks WHERE id=$1", task.Id) })
+		if _, err := server.claimDueTasks(ctx, at.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		patch := fmt.Sprintf(`{"prompt":"future prompt","schedule":{"kind":"once","at":%q,"timeZone":"UTC"}}`, at.Add(24*time.Hour).UTC().Format(time.RFC3339))
+		rec := call(alice, patch, func(w http.ResponseWriter, r *http.Request) { server.UpdateTask(w, r, task.Id) })
+		if rec.Code != 200 {
+			t.Fatal(rec.Code, rec.Body)
+		}
+		server.RunDueTasks(ctx, at.Add(2*time.Minute))
+		var first string
+		if err := pool.QueryRow(ctx, "SELECT COALESCE(max(content),'') FROM messages WHERE role='user' AND conversation_id=$1", task.ConversationId).Scan(&first); err != nil {
+			t.Fatal(err)
+		}
+		if first != "" {
+			settle(task.ConversationId)
+		}
+		server.RunDueTasks(ctx, at.Add(24*time.Hour+time.Minute))
+		settle(task.ConversationId)
+		var count int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM messages WHERE role='user' AND conversation_id=$1 AND content='future prompt'", task.ConversationId).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if first == "future prompt" || count != 1 {
+			t.Errorf("1 day early: %q, total future prompt executions: %d", first, count)
+		}
+	})
+	t.Run("review soft-deleted conversation left pending", func(t *testing.T) {
+		task := decode(create(alice, daily))
+		now := time.Now()
+		t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM scheduled_tasks WHERE id=$1", task.Id) })
+		if _, err := pool.Exec(ctx, "UPDATE scheduled_tasks SET next_run_at=$1 WHERE id=$2", now.Add(-time.Minute), task.Id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, "UPDATE conversations SET deleted_at=now() WHERE id=$1", task.ConversationId); err != nil {
+			t.Fatal(err)
+		}
+		server.RunDueTasks(ctx, now)
+		server.RunDueTasks(ctx, now.Add(3*time.Minute))
+		var count int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM scheduled_task_dispatches WHERE task_id=$1 AND status='pending'", task.Id).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count > 0 {
+			t.Errorf("%d dispatch still pending after soft-delete and lease expiry", count)
+		}
+	})
+	t.Run("review title update versus start", func(t *testing.T) {
+		task := decode(create(alice, daily))
+		t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM scheduled_tasks WHERE id=$1", task.Id) })
+		reviewConcurrentRename(t, server, alice, task)
+	})
+	t.Run("review one-off with a previous manual run", func(t *testing.T) {
+		at := time.Now().Add(time.Hour)
+		body := fmt.Sprintf(`{"title":"once","prompt":"Question","model":%q,"schedule":{"kind":"once","at":%q,"timeZone":"UTC"}}`, modelID, at.UTC().Format(time.RFC3339))
+		task := decode(create(alice, body))
+		t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM scheduled_tasks WHERE id=$1", task.Id) })
+		rec := call(alice, "", func(w http.ResponseWriter, r *http.Request) { server.RunTask(w, r, task.Id) })
+		if rec.Code != http.StatusAccepted {
+			t.Fatal(rec.Code, rec.Body)
+		}
+		settle(task.ConversationId)
+		if _, err := server.claimDueTasks(ctx, at.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		row, err := q.GetTask(ctx, sqlc.GetTaskParams{ID: task.Id, UserID: alice.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var status string
+		if err := pool.QueryRow(ctx, "SELECT status FROM scheduled_task_dispatches WHERE task_id=$1", task.Id).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		if status == "pending" && toTask(row).Status == TaskCompleted {
+			t.Error("pending scheduled turn reported completed because of a previous manual run")
+		}
+	})
+
+	t.Run("same time requeued after edit rejects the stale worker", func(t *testing.T) {
+		at := time.Now().Add(time.Hour)
+		body := fmt.Sprintf(`{"title":"once","prompt":"old","model":%q,"schedule":{"kind":"once","at":%q,"timeZone":"UTC"}}`, modelID, at.UTC().Format(time.RFC3339))
+		task := decode(create(alice, body))
+		t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM scheduled_tasks WHERE id=$1", task.Id) })
+		claim := func() sqlc.ScheduledTask {
+			t.Helper()
+			batch, err := server.claimDueTasks(ctx, at.Add(time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range batch {
+				if row.ID == task.Id && row.PendingDispatchID != nil {
+					return row
+				}
+			}
+			t.Fatal("task missing from batch")
+			return sqlc.ScheduledTask{}
+		}
+		old := claim()
+		prompt := "updated"
+		if _, err := server.updateTask(ctx, alice, task.Id, taskChange{prompt: &prompt}, ModerationSourceTask); err != nil {
+			t.Fatal(err)
+		}
+		current := claim()
+		if *current.PendingDispatchID == *old.PendingDispatchID {
+			t.Fatal("dispatch identity reused")
+		}
+		server.runDueTask(ctx, old)
+		reason := "stale"
+		server.finishUnstartedTask(ctx, old, &reason, true)
+		row, err := q.GetTask(ctx, sqlc.GetTaskParams{ID: task.Id, UserID: alice.ID})
+		if err != nil || !row.Enabled || row.LastError != nil || row.PendingDispatchID == nil || *row.PendingDispatchID != *current.PendingDispatchID || row.LastRunID != nil {
+			t.Fatalf("stale worker modified current turn: %+v, err=%v", row, err)
+		}
+		server.runDueTask(ctx, current)
+		settle(task.ConversationId)
+	})
+
+	t.Run("soft deletion after claim cancels the pending dispatch", func(t *testing.T) {
+		task := decode(create(alice, daily))
+		t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM scheduled_tasks WHERE id=$1", task.Id) })
+		now := time.Now()
+		if _, err := pool.Exec(ctx, "UPDATE scheduled_tasks SET next_run_at=$1 WHERE id=$2", now.Add(-time.Minute), task.Id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := server.claimDueTasks(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, "UPDATE conversations SET deleted_at=now() WHERE id=$1", task.ConversationId); err != nil {
+			t.Fatal(err)
+		}
+		server.RunDueTasks(ctx, now.Add(2*time.Minute))
+		var state string
+		if err := pool.QueryRow(ctx, "SELECT status FROM scheduled_task_dispatches WHERE task_id=$1", task.Id).Scan(&state); err != nil || state != "cancelled" {
+			t.Fatalf("dispatch=%q err=%v", state, err)
+		}
+	})
+
+	t.Run("interrupted dispatch of a one-off", func(t *testing.T) {
+		at := time.Now().Add(time.Hour)
+		body := fmt.Sprintf(`{"title":"once","prompt":"Question","model":%q,"schedule":{"kind":"once","at":%q,"timeZone":"UTC"}}`, modelID, at.UTC().Format(time.RFC3339))
+		rec := create(alice, body)
+		if rec.Code != http.StatusCreated {
+			t.Fatal(rec.Code, rec.Body)
+		}
+		task := decode(rec)
+		if _, err := server.claimDueTasks(ctx, at.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		// While the dispatch is still pending, the one-off must not falsely report completed.
+		midRow, err := q.GetTask(ctx, sqlc.GetTaskParams{ID: task.Id, UserID: alice.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if toTask(midRow).Status == TaskCompleted {
+			t.Errorf("claimed one-off before dispatch reported completed: %+v", toTask(midRow))
+		}
+		// A restart loses the in-memory batch. The next pass must have a
+		// durable way to distinguish a pending dispatch from a completed one.
+		server.RunDueTasks(ctx, at.Add(2*time.Minute))
+		// Running another pass must not duplicate the one-off run.
+		server.RunDueTasks(ctx, at.Add(3*time.Minute))
+		settle(task.ConversationId)
+		row, err := q.GetTask(ctx, sqlc.GetTaskParams{ID: task.Id, UserID: alice.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM runs WHERE conversation_id=$1", task.ConversationId).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 || toTask(row).Status != TaskCompleted || row.LastError != nil {
+			t.Errorf("one-off status=%s with %d runs and last_error=%v", toTask(row).Status, n, row.LastError)
+		}
+		// Clean up so subsequent subtests' task-limit counts start clean.
+		_ = call(alice, "", func(w http.ResponseWriter, r *http.Request) { server.DeleteTask(w, r, task.Id) })
+	})
+
+	t.Run("deleted before dispatch", func(t *testing.T) {
+		rec := create(alice, daily)
+		if rec.Code != http.StatusCreated {
+			t.Fatal(rec.Code, rec.Body)
+		}
+		task := decode(rec)
+		now := time.Now()
+		if _, err := pool.Exec(ctx, "UPDATE scheduled_tasks SET next_run_at=$1 WHERE id=$2", now.Add(-time.Minute), task.Id); err != nil {
+			t.Fatal(err)
+		}
+		due, err := server.claimDueTasks(ctx, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deleted := call(alice, "", func(w http.ResponseWriter, r *http.Request) { server.DeleteTask(w, r, task.Id) })
+		if deleted.Code != http.StatusNoContent {
+			t.Fatal(deleted.Code, deleted.Body)
+		}
+		for _, entry := range due {
+			if entry.ID == task.Id {
+				server.runDueTask(ctx, entry)
+				var n int
+				if err := pool.QueryRow(ctx, "SELECT count(*) FROM runs WHERE conversation_id=$1", task.ConversationId).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				if n != 0 {
+					settle(task.ConversationId)
+					t.Errorf("%d runs created after deletion", n)
+				}
+				return
+			}
+		}
+		t.Fatal("task was not claimed")
+	})
+
+	t.Run("paused before dispatch", func(t *testing.T) {
+		rec := create(alice, daily)
+		if rec.Code != http.StatusCreated {
+			t.Fatal(rec.Code, rec.Body)
+		}
+		task := decode(rec)
+		now := time.Now()
+		if _, err := pool.Exec(ctx, "UPDATE scheduled_tasks SET next_run_at=$1 WHERE id=$2", now.Add(-time.Minute), task.Id); err != nil {
+			t.Fatal(err)
+		}
+		due, err := server.claimDueTasks(ctx, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paused := call(alice, `{"enabled":false}`, func(w http.ResponseWriter, r *http.Request) { server.UpdateTask(w, r, task.Id) })
+		if paused.Code != http.StatusOK {
+			t.Fatal(paused.Code, paused.Body)
+		}
+		for _, entry := range due {
+			if entry.ID == task.Id {
+				server.runDueTask(ctx, entry)
+			}
+		}
+		server.RunDueTasks(ctx, now.Add(2*time.Minute))
+		var n int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM runs WHERE conversation_id=$1", task.ConversationId).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			settle(task.ConversationId)
+			t.Errorf("%d runs created after pause", n)
+		}
+		_ = call(alice, "", func(w http.ResponseWriter, r *http.Request) { server.DeleteTask(w, r, task.Id) })
+	})
+
 	var first Task
 	// Whether the task's conversation is in the sidebar's list and its search.
 	listed := func(conversationID uuid.UUID) (inList, found bool) {

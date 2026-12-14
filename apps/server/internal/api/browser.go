@@ -257,7 +257,7 @@ func (s *Server) browserBlocklist() tools.Blocklist {
 	defer b.mu.Unlock()
 	if time.Since(b.blockedAt) > 30*time.Second {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		config, _, err := loadWebSearch(ctx, s.q)
+		config, _, err := loadWebSearchWithSecrets(ctx, s.q, s.secrets)
 		cancel()
 		if err != nil {
 			slog.Warn("read the blocklist for the browser", "error", err)

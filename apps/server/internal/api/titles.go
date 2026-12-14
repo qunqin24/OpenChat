@@ -66,7 +66,9 @@ func (s *Server) TitleAfterRun(run sqlc.Run) {
 	if !titleAfter(run.Status) {
 		return
 	}
-	go s.titleConversation(run)
+	s.bg.goRun("titling", func(context.Context) {
+		s.titleConversation(run)
+	})
 }
 
 // titleAfter is whether a run that ended so names its conversation: any end.
@@ -82,7 +84,7 @@ func (s *Server) titleConversation(run sqlc.Run) {
 	// The model gets titleTimeout (titleBy); everything else here is a few
 	// queries, and the fallback title must still be saved when the model used
 	// all of it - so the whole has its own, longer, bound.
-	ctx, cancel := context.WithTimeout(context.Background(), titleTimeout+titleSaveTimeout)
+	ctx, cancel := context.WithTimeout(s.bg.context(), titleTimeout+titleSaveTimeout)
 	defer cancel()
 	log := slog.With("conversation_id", run.ConversationID, "run_id", run.ID)
 	// Its own goroutine: a panic here would otherwise end the process.
@@ -198,7 +200,7 @@ func (s *Server) generateTitle(ctx context.Context, userID uuid.UUID, endUser st
 	if err != nil {
 		return "", err
 	}
-	client, err := NewModelResolver(s.pool).Client(ctx, &channelID, modelID)
+	client, err := s.modelResolver().Client(ctx, &channelID, modelID)
 	if err != nil {
 		return "", err
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/qunqin24/openchat/apps/server/internal/auth"
 	"github.com/qunqin24/openchat/apps/server/internal/db/sqlc"
 	"github.com/qunqin24/openchat/apps/server/internal/httpx"
+	"github.com/qunqin24/openchat/apps/server/internal/secrets"
 	"github.com/qunqin24/openchat/apps/server/internal/tools"
 )
 
@@ -30,7 +31,10 @@ const settingWebSearchKey = "web_search_key"
 
 // webSearchConfig is the stored form of the settings.
 type webSearchConfig struct {
-	Enabled        bool     `json:"enabled"`
+	Enabled bool `json:"enabled"`
+	// Keep the saved key and the wire format. True selects native search
+	// exclusively, even if this particular channel cannot search.
+	PreferNative   bool     `json:"preferNative"`
 	Provider       string   `json:"provider"`
 	MaxResults     int      `json:"maxResults"`
 	Depth          string   `json:"depth"`
@@ -55,20 +59,47 @@ func defaultWebSearch() webSearchConfig {
 }
 
 func loadWebSearch(ctx context.Context, q *sqlc.Queries) (webSearchConfig, string, error) {
+	return loadWebSearchWithSecrets(ctx, q, nil)
+}
+
+func loadWebSearchWithSecrets(ctx context.Context, q *sqlc.Queries, box *secrets.Box) (webSearchConfig, string, error) {
+	config, stored, err := readSearchSettings(ctx, q)
+	if err != nil {
+		return config, "", err
+	}
+	key, err := openCredential(box, stored)
+	return config, key, err
+}
+
+// A native request must not need the key for a dormant third-party service.
+// Admin reads still need it for the preview and for preserving saved settings.
+func activeWebSearch(ctx context.Context, q *sqlc.Queries, box *secrets.Box) (webSearchConfig, string, error) {
+	config, stored, err := readSearchSettings(ctx, q)
+	if err != nil || config.PreferNative || !config.Enabled || config.Provider == string(Free) {
+		return config, "", err
+	}
+	key, err := openCredential(box, stored)
+	return config, key, err
+}
+
+func readSearchSettings(ctx context.Context, q *sqlc.Queries) (webSearchConfig, string, error) {
 	config := defaultWebSearch()
-	raw, err := q.GetSetting(ctx, settingWebSearch)
-	switch {
-	case err == nil:
+	bag, err := loadSettingBag(ctx, q, settingWebSearch, settingWebSearchKey)
+	if err != nil {
+		return config, "", err
+	}
+	if raw, ok := bag[settingWebSearch]; ok {
 		// Over the defaults, so a field added later reads as its default in
 		// settings saved before it existed.
 		if err := json.Unmarshal(raw, &config); err != nil {
 			return config, "", err
 		}
-	case !errors.Is(err, pgx.ErrNoRows):
-		return config, "", err
 	}
-	key, err := stringSetting(ctx, q, settingWebSearchKey)
-	return config, key, err
+	if len(config.Blocklist) > 0 {
+		config.PreferNative = false
+	}
+	stored, err := bag.stringVal(settingWebSearchKey)
+	return config, stored, err
 }
 
 // searchConfig is the tools' view of the settings. The blocklist was checked
@@ -88,9 +119,18 @@ func (c webSearchConfig) searchConfig() tools.SearchConfig {
 	}
 }
 
-// searcher is the configured search service, or nil when it cannot search:
-// Tavily without a key. The free search needs none.
+// available is shared by the composer and research. Only the selected
+// service can make search available. Native support is checked per channel.
+func (c webSearchConfig) available(key string) bool {
+	return c.nativeAllowed() || (c.Enabled && c.searcher(key) != nil)
+}
+
+// A third-party credential can stay saved while native search is selected.
+// No request, including a replayed tool call, may use it in that mode.
 func (c webSearchConfig) searcher(key string) tools.Searcher {
+	if c.PreferNative {
+		return nil
+	}
 	switch c.Provider {
 	case string(Free):
 		return tools.FreeSearch{Gate: tools.DefaultFreeGate}
@@ -105,6 +145,7 @@ func (c webSearchConfig) searcher(key string) tools.Searcher {
 func toWebSearchSettings(c webSearchConfig, key string) WebSearchSettings {
 	out := WebSearchSettings{
 		Enabled:        c.Enabled,
+		PreferNative:   c.PreferNative,
 		Provider:       WebSearchProvider(c.Provider),
 		KeySet:         key != "",
 		MaxResults:     c.MaxResults,
@@ -123,7 +164,7 @@ func toWebSearchSettings(c webSearchConfig, key string) WebSearchSettings {
 }
 
 func (s *Server) GetWebSearchSettings(w http.ResponseWriter, r *http.Request) {
-	config, key, err := loadWebSearch(r.Context(), s.q)
+	config, key, err := loadWebSearchWithSecrets(r.Context(), s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -138,7 +179,9 @@ func (s *Server) UpdateWebSearchSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	ctx := r.Context()
-	config, _, err := loadWebSearch(ctx, s.q)
+	s.webSearchMu.Lock()
+	defer s.webSearchMu.Unlock()
+	config, _, err := loadWebSearchWithSecrets(ctx, s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -149,6 +192,9 @@ func (s *Server) UpdateWebSearchSettings(w http.ResponseWriter, r *http.Request)
 
 	if body.Enabled != nil {
 		config.Enabled = *body.Enabled
+	}
+	if body.PreferNative != nil {
+		config.PreferNative = *body.PreferNative
 	}
 	if body.Provider != nil {
 		if !body.Provider.Valid() {
@@ -203,27 +249,24 @@ func (s *Server) UpdateWebSearchSettings(w http.ResponseWriter, r *http.Request)
 		config.Blocklist = rules
 	}
 
-	value, err := json.Marshal(config)
-	if err != nil {
-		httpx.Fail(w, r, err)
-		return
-	}
-	if err := s.q.SetSetting(ctx, sqlc.SetSettingParams{Key: settingWebSearch, Value: value}); err != nil {
-		httpx.Fail(w, r, err)
-		return
-	}
-	if body.ApiKey != nil {
-		key, _ := json.Marshal(strings.TrimSpace(*body.ApiKey))
-		if err := s.q.SetSetting(ctx, sqlc.SetSettingParams{Key: settingWebSearchKey, Value: key}); err != nil {
-			httpx.Fail(w, r, err)
+	// A newly saved blocklist wins and permanently clears the preference.
+	// Reject an explicit attempt to turn it on with an effective blocklist.
+	if len(config.Blocklist) > 0 {
+		if body.PreferNative != nil && *body.PreferNative {
+			invalid("native_search_blocked", "clear the site blocklist before enabling native web search")
 			return
 		}
+		config.PreferNative = false
+	}
+	if err := s.saveCredentialSettings(ctx, settingWebSearch, config, settingWebSearchKey, body.ApiKey); err != nil {
+		httpx.Fail(w, r, err)
+		return
 	}
 	// Never the key itself, not even at debug level.
 	slog.InfoContext(ctx, "web search settings changed",
-		"enabled", config.Enabled, "key_changed", body.ApiKey != nil, "actor", auth.MustUser(ctx).Email)
+		"enabled", config.Enabled, "prefer_native", config.PreferNative, "key_changed", body.ApiKey != nil, "actor", auth.MustUser(ctx).Email)
 
-	config, key, err := loadWebSearch(ctx, s.q)
+	config, key, err := loadWebSearchWithSecrets(ctx, s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -241,9 +284,13 @@ func (s *Server) TestWebSearch(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	config, key, err := loadWebSearch(r.Context(), s.q)
+	config, key, err := loadWebSearchWithSecrets(r.Context(), s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
+		return
+	}
+	if config.PreferNative {
+		httpx.Fail(w, r, httpx.NewError(http.StatusConflict, "third_party_search_inactive", "switch to third-party search before testing it"))
 		return
 	}
 	if body.ApiKey != nil && strings.TrimSpace(*body.ApiKey) != "" {

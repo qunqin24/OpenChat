@@ -179,7 +179,7 @@ func (s *Server) moderate(ctx context.Context, who moderationSubject, in moderat
 // to the request is: the message that earns the sanction is answered with the
 // sanction (401, 403), and is refused all the same.
 func (s *Server) moderated(ctx context.Context, who moderationSubject, in moderationInput) (refused bool, err error) {
-	cfg, err := loadModeration(ctx, s.q)
+	cfg, err := loadModerationWithSecrets(ctx, s.q, s.secrets)
 	if err != nil {
 		return false, s.settingsUnreadable(ctx, cfg, who, err)
 	}
@@ -647,7 +647,7 @@ func (s *Server) moderateWithModel(ctx context.Context, cfg moderationConfig, wh
 	if err != nil {
 		return verdict, err
 	}
-	client, err := NewModelResolver(s.pool).Client(ctx, &channelID, modelID)
+	client, err := s.modelResolver().Client(ctx, &channelID, modelID)
 	if err != nil {
 		return verdict, err
 	}

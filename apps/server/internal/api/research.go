@@ -82,16 +82,16 @@ func validResearchLimit(v *int) error {
 
 // researchOn is whether people may start a deep research now: the switch is
 // on and there is a web search to research with.
-func researchOn(ctx context.Context, q *sqlc.Queries) (bool, error) {
-	on, err := boolSettingOr(ctx, q, settingDeepResearch, true)
+func (s *Server) researchOn(ctx context.Context) (bool, error) {
+	on, err := boolSettingOr(ctx, s.q, settingDeepResearch, true)
 	if err != nil || !on {
 		return false, err
 	}
-	config, key, err := loadWebSearch(ctx, q)
+	config, key, err := activeWebSearch(ctx, s.q, s.secrets)
 	if err != nil {
 		return false, err
 	}
-	return config.Enabled && config.searcher(key) != nil, nil
+	return config.available(key), nil
 }
 
 // allowance is how many researches a person may still start this month.
@@ -149,7 +149,7 @@ func (s *Server) chooseResearch(ctx context.Context, user sqlc.User, content str
 	if strings.TrimSpace(personWords(words)) == "" {
 		return httpx.NewError(http.StatusBadRequest, "empty_content", "say what to research")
 	}
-	on, err := researchOn(ctx, s.q)
+	on, err := s.researchOn(ctx)
 	if err != nil {
 		return err
 	}
@@ -285,7 +285,7 @@ func (s *Server) AnswerResearchPlan(w http.ResponseWriter, r *http.Request, conv
 		return
 	}
 
-	if on, err := researchOn(ctx, s.q); err != nil {
+	if on, err := s.researchOn(ctx); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	} else if !on {

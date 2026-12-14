@@ -39,7 +39,7 @@ func TestSanctionWaitsForAPromotionInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg, err := loadModeration(ctx, h.q)
+	cfg, err := loadModerationWithSecrets(ctx, h.q, h.server.secrets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestSanctionWaitsForAPromotionInFlight(t *testing.T) {
 func TestSanctionAndPromotionRaceWithoutDeadlock(t *testing.T) {
 	h, _ := newModerationHarness(t, `,"strikes":1`)
 	ctx := context.Background()
-	cfg, err := loadModeration(ctx, h.q)
+	cfg, err := loadModerationWithSecrets(ctx, h.q, h.server.secrets)
 	if err != nil {
 		t.Fatal(err)
 	}

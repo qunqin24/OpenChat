@@ -13,12 +13,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/qunqin24/openchat/apps/server/internal/auth"
 	"github.com/qunqin24/openchat/apps/server/internal/db/sqlc"
 	"github.com/qunqin24/openchat/apps/server/internal/httpx"
+	"github.com/qunqin24/openchat/apps/server/internal/secrets"
 	"github.com/qunqin24/openchat/apps/server/internal/storage"
 )
 
@@ -65,19 +65,27 @@ func defaultStorageConfig() storageConfig {
 }
 
 func loadStorage(ctx context.Context, q *sqlc.Queries) (storageConfig, string, error) {
+	return loadStorageWithSecrets(ctx, q, nil)
+}
+
+func loadStorageWithSecrets(ctx context.Context, q *sqlc.Queries, box *secrets.Box) (storageConfig, string, error) {
 	config := defaultStorageConfig()
-	raw, err := q.GetSetting(ctx, settingStorage)
-	switch {
-	case err == nil:
+	bag, err := loadSettingBag(ctx, q, settingStorage, settingStorageS3Secret)
+	if err != nil {
+		return config, "", err
+	}
+	if raw, ok := bag[settingStorage]; ok {
 		// Over the defaults, so a field added later reads as its default in
 		// settings saved before it existed.
 		if err := json.Unmarshal(raw, &config); err != nil {
 			return config, "", err
 		}
-	case !errors.Is(err, pgx.ErrNoRows):
+	}
+	rawSecret, err := bag.stringVal(settingStorageS3Secret)
+	if err != nil {
 		return config, "", err
 	}
-	secret, err := stringSetting(ctx, q, settingStorageS3Secret)
+	secret, err := openCredential(box, rawSecret)
 	return config, secret, err
 }
 
@@ -158,6 +166,12 @@ func storageSigningKey(ctx context.Context, q *sqlc.Queries) ([]byte, error) {
 // replaced by the defaults rather than refusing to start: the operator can only
 // fix them from the admin panel, which needs the server up.
 func OpenStorage(ctx context.Context, pool *pgxpool.Pool) (*storage.Switch, error) {
+	return OpenStorageWithSecrets(ctx, pool, nil)
+}
+
+// OpenStorageWithSecrets builds the blob store from what the database says,
+// decrypting any sealed S3 secret with box.
+func OpenStorageWithSecrets(ctx context.Context, pool *pgxpool.Pool, box *secrets.Box) (*storage.Switch, error) {
 	q := sqlc.New(pool)
 	key, err := storageSigningKey(ctx, q)
 	if err != nil {
@@ -165,7 +179,7 @@ func OpenStorage(ctx context.Context, pool *pgxpool.Pool) (*storage.Switch, erro
 	}
 	sw := storage.NewSwitch(key)
 
-	config, secret, err := loadStorage(ctx, q)
+	config, secret, err := loadStorageWithSecrets(ctx, q, box)
 	if err == nil {
 		err = sw.Apply(ctx, config.settings(secret))
 	}
@@ -181,7 +195,7 @@ func OpenStorage(ctx context.Context, pool *pgxpool.Pool) (*storage.Switch, erro
 }
 
 func (s *Server) GetStorageSettings(w http.ResponseWriter, r *http.Request) {
-	config, secret, err := loadStorage(r.Context(), s.q)
+	config, secret, err := loadStorageWithSecrets(r.Context(), s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -296,7 +310,7 @@ func (s *Server) UpdateStorageSettings(w http.ResponseWriter, r *http.Request) {
 	s.storageMu.Lock()
 	defer s.storageMu.Unlock()
 
-	config, secret, err := loadStorage(ctx, s.q)
+	config, secret, err := loadStorageWithSecrets(ctx, s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -305,6 +319,12 @@ func (s *Server) UpdateStorageSettings(w http.ResponseWriter, r *http.Request) {
 	config, secret, invalid := mergeStorage(config, secret, body)
 	if invalid != nil {
 		httpx.Fail(w, r, invalid)
+		return
+	}
+
+	// Reject a key we cannot store before swapping any live drivers.
+	if body.S3 != nil && body.S3.SecretAccessKey != nil && secret != "" && !s.secrets.Ready() {
+		httpx.Fail(w, r, errSecretKeyMissing)
 		return
 	}
 
@@ -337,18 +357,11 @@ func (s *Server) UpdateStorageSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) saveStorage(ctx context.Context, config storageConfig, secret string, secretChanged bool) error {
-	value, err := json.Marshal(config)
-	if err != nil {
-		return err
-	}
-	if err := s.q.SetSetting(ctx, sqlc.SetSettingParams{Key: settingStorage, Value: value}); err != nil {
-		return err
-	}
+	var changed *string
 	if secretChanged {
-		raw, _ := json.Marshal(secret)
-		return s.q.SetSetting(ctx, sqlc.SetSettingParams{Key: settingStorageS3Secret, Value: raw})
+		changed = &secret
 	}
-	return nil
+	return s.saveCredentialSettings(ctx, settingStorage, config, settingStorageS3Secret, changed)
 }
 
 func (s *Server) TestStorage(w http.ResponseWriter, r *http.Request) {
@@ -361,7 +374,7 @@ func (s *Server) TestStorage(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, httpx.NewError(http.StatusNotImplemented, "storage_not_configurable", "this server's storage cannot be changed at runtime"))
 		return
 	}
-	config, secret, err := loadStorage(r.Context(), s.q)
+	config, secret, err := loadStorageWithSecrets(r.Context(), s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return

@@ -19,6 +19,7 @@ import (
 	"github.com/qunqin24/openchat/apps/server/internal/db/sqlc"
 	"github.com/qunqin24/openchat/apps/server/internal/httpx"
 	"github.com/qunqin24/openchat/apps/server/internal/imagesearch"
+	"github.com/qunqin24/openchat/apps/server/internal/secrets"
 	"github.com/qunqin24/openchat/apps/server/internal/tools"
 )
 
@@ -64,18 +65,22 @@ type imageSearchConfig struct {
 // loadImageSearch is the settings and the stored Pixabay key. Off, with
 // Wikimedia Commons chosen, until an administrator turns it on.
 func loadImageSearch(ctx context.Context, q *sqlc.Queries) (imageSearchConfig, string, error) {
+	return loadImageSearchWithSecrets(ctx, q, nil)
+}
+
+func loadImageSearchWithSecrets(ctx context.Context, q *sqlc.Queries, box *secrets.Box) (imageSearchConfig, string, error) {
 	config := imageSearchConfig{}
 	values, err := q.GetSettings(ctx, []string{settingImageSearch, settingPixabayKey})
 	if err != nil {
 		return config, "", err
 	}
-	var key string
+	var rawKey string
 	for _, row := range values {
 		switch row.Key {
 		case settingImageSearch:
 			_ = json.Unmarshal(row.Value, &config)
 		case settingPixabayKey:
-			_ = json.Unmarshal(row.Value, &key)
+			_ = json.Unmarshal(row.Value, &rawKey)
 		}
 	}
 	if len(config.Providers) == 0 && config.Provider != "" {
@@ -86,7 +91,8 @@ func loadImageSearch(ctx context.Context, q *sqlc.Queries) (imageSearchConfig, s
 	if len(config.Providers) == 0 {
 		config.Providers = []string{string(Wikimedia)}
 	}
-	return config, strings.TrimSpace(key), nil
+	key, err := openCredential(box, strings.TrimSpace(rawKey))
+	return config, strings.TrimSpace(key), err
 }
 
 // validProviders is the names that are services, each once, in their order.
@@ -103,7 +109,11 @@ func validProviders(names []string) []string {
 // imageSearchOn is whether answers describe their pictures: on, with a
 // service that can search.
 func imageSearchOn(ctx context.Context, q *sqlc.Queries) bool {
-	config, key, err := loadImageSearch(ctx, q)
+	return imageSearchOnWithSecrets(ctx, q, nil)
+}
+
+func imageSearchOnWithSecrets(ctx context.Context, q *sqlc.Queries, box *secrets.Box) bool {
+	config, key, err := loadImageSearchWithSecrets(ctx, q, box)
 	return err == nil && config.Enabled && configuredSearcher(config, key) != nil
 }
 
@@ -237,7 +247,7 @@ func (s *Server) findImage(ctx context.Context, raw string) (sqlc.Picture, error
 	notFound := httpx.NewError(http.StatusNotFound, "image_not_found", "no picture matches the description")
 	searcher := s.imageSearch
 	if searcher == nil {
-		config, key, err := loadImageSearch(ctx, s.q)
+		config, key, err := loadImageSearchWithSecrets(ctx, s.q, s.secrets)
 		if err != nil {
 			return sqlc.Picture{}, err
 		}
@@ -391,7 +401,7 @@ func toImageSearchSettings(c imageSearchConfig, key string) ImageSearchSettings 
 }
 
 func (s *Server) GetImageSearchSettings(w http.ResponseWriter, r *http.Request) {
-	config, key, err := loadImageSearch(r.Context(), s.q)
+	config, key, err := loadImageSearchWithSecrets(r.Context(), s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -406,7 +416,7 @@ func (s *Server) UpdateImageSearchSettings(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	ctx := r.Context()
-	config, _, err := loadImageSearch(ctx, s.q)
+	config, _, err := loadImageSearchWithSecrets(ctx, s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -425,22 +435,14 @@ func (s *Server) UpdateImageSearchSettings(w http.ResponseWriter, r *http.Reques
 		}
 		config.Providers = names
 	}
-	value, _ := json.Marshal(config)
-	if err := s.q.SetSetting(ctx, sqlc.SetSettingParams{Key: settingImageSearch, Value: value}); err != nil {
+	if err := s.saveCredentialSettings(ctx, settingImageSearch, config, settingPixabayKey, body.PixabayKey); err != nil {
 		httpx.Fail(w, r, err)
 		return
-	}
-	if body.PixabayKey != nil {
-		key, _ := json.Marshal(strings.TrimSpace(*body.PixabayKey))
-		if err := s.q.SetSetting(ctx, sqlc.SetSettingParams{Key: settingPixabayKey, Value: key}); err != nil {
-			httpx.Fail(w, r, err)
-			return
-		}
 	}
 	// Never the key itself, not even at debug level.
 	slog.InfoContext(ctx, "image search settings changed", "enabled", config.Enabled, "providers", config.Providers,
 		"key_changed", body.PixabayKey != nil, "actor", auth.MustUser(ctx).Email)
-	config, key, err := loadImageSearch(ctx, s.q)
+	config, key, err := loadImageSearchWithSecrets(ctx, s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -457,7 +459,7 @@ func (s *Server) TestImageSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	config, key, err := loadImageSearch(ctx, s.q)
+	config, key, err := loadImageSearchWithSecrets(ctx, s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return

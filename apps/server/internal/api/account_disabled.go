@@ -53,7 +53,7 @@ func (s *Server) accountDisabled(ctx context.Context, user sqlc.User) *httpx.API
 	}
 	if user.DisabledReason != nil && *user.DisabledReason == string(DisabledReasonModeration) {
 		details.Reason = DisabledReasonModeration
-		cfg, err := loadModeration(ctx, s.q)
+		cfg, err := loadModerationWithSecrets(ctx, s.q, s.secrets)
 		if err != nil {
 			cfg = defaultModerationConfig()
 		}

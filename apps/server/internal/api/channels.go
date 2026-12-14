@@ -60,6 +60,19 @@ func toChannel(row sqlc.Channel, modelCount int64) Channel {
 	return channel
 }
 
+func (s *Server) toChannel(row sqlc.Channel, modelCount int64) Channel {
+	if plain, err := openCredential(s.secrets, row.ApiKey); err == nil {
+		row.ApiKey = plain
+	} else {
+		// Unopenable ciphertext must never leak base64 bytes as a key preview.
+		row.ApiKey = ""
+		ch := toChannel(row, modelCount)
+		ch.HasKey = true
+		return ch
+	}
+	return toChannel(row, modelCount)
+}
+
 // keyPreview is a stored credential's last few characters, for telling two
 // keys apart; empty for a key too short to show any of without showing most.
 func keyPreview(key string) string {
@@ -95,7 +108,7 @@ func (s *Server) ListChannels(w http.ResponseWriter, r *http.Request) {
 
 	channels := make([]Channel, 0, len(rows))
 	for _, row := range rows {
-		channel := toChannel(row, counts[row.ID])
+		channel := s.toChannel(row, counts[row.ID])
 		total := spent[row.ID]
 		channel.Spent = &total
 		channels = append(channels, channel)
@@ -164,11 +177,16 @@ func (s *Server) CreateChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
 	q := s.q.WithTx(tx)
+	apiKey, err := sealCredential(s.secrets, strings.TrimSpace(derefOr(body.ApiKey, "")))
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
 	row, err := q.CreateChannel(r.Context(), sqlc.CreateChannelParams{
 		Name:      name,
 		Type:      sqlc.ChannelType(body.Type),
 		BaseUrl:   strings.TrimSpace(derefOr(body.BaseUrl, "")),
-		ApiKey:    strings.TrimSpace(derefOr(body.ApiKey, "")),
+		ApiKey:    apiKey,
 		Enabled:   derefOr(body.Enabled, true),
 		ApiFormat: string(format),
 		// The vendors' own endpoints take the identifier; a relay may reject it.
@@ -200,7 +218,7 @@ func (s *Server) CreateChannel(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusCreated, toChannel(row, int64(len(models))))
+	httpx.JSON(w, http.StatusCreated, s.toChannel(row, int64(len(models))))
 }
 
 func validateChannelModels(models []ChannelModelInput) error {
@@ -260,8 +278,12 @@ func (s *Server) UpdateChannel(w http.ResponseWriter, r *http.Request, channelId
 	// no way to read one back, so a form that means "leave it alone" has to omit
 	// the field rather than echo a placeholder.
 	if body.ApiKey != nil {
-		trimmed := strings.TrimSpace(*body.ApiKey)
-		params.ApiKey = &trimmed
+		sealed, err := sealCredential(s.secrets, strings.TrimSpace(*body.ApiKey))
+		if err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+		params.ApiKey = &sealed
 	}
 	params.Enabled = body.Enabled
 	params.SendUserID = body.SendUserId
@@ -300,7 +322,7 @@ func (s *Server) UpdateChannel(w http.ResponseWriter, r *http.Request, channelId
 		httpx.Fail(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, toChannel(row, count))
+	httpx.JSON(w, http.StatusOK, s.toChannel(row, count))
 }
 
 func (s *Server) DeleteChannel(w http.ResponseWriter, r *http.Request, channelId openapi_types.UUID) {

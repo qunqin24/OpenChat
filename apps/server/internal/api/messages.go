@@ -592,7 +592,16 @@ func (s *Server) StreamConversationEvents(w http.ResponseWriter, r *http.Request
 	// Subscribe before reading the snapshot: a commit in between is then in
 	// both, and the version check below drops the duplicate, where the other
 	// order would lose it.
-	sub := s.runner.Hub().Subscribe(conversationId)
+	sub, err := s.runner.Hub().SubscribeFor(auth.MustUser(ctx).ID, conversationId)
+	if errors.Is(err, agent.ErrTooManySubscriptions) {
+		httpx.Fail(w, r, httpx.NewError(http.StatusTooManyRequests, "too_many_streams",
+			"too many active event streams; close unused tabs and try again"))
+		return
+	}
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
 	defer sub.Close()
 
 	sse, err := httpx.NewSSEWriter(w)
@@ -765,7 +774,7 @@ const chatModelLimit = 1000
 // administrator has it configured and on, and uploading a picture when that
 // is allowed.
 func (s *Server) GetChatFeatures(w http.ResponseWriter, r *http.Request) {
-	config, key, err := loadWebSearch(r.Context(), s.q)
+	config, key, err := activeWebSearch(r.Context(), s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -798,7 +807,7 @@ func (s *Server) GetChatFeatures(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var research *DeepResearchAllowance
-	if on, err := researchOn(r.Context(), s.q); err != nil {
+	if on, err := s.researchOn(r.Context()); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	} else if on {
@@ -819,7 +828,7 @@ func (s *Server) GetChatFeatures(w http.ResponseWriter, r *http.Request) {
 		PersonalSkills:  personalSkills,
 		Subagents:       &subagents,
 		DeepResearch:    research,
-		WebSearch:       config.Enabled && config.searcher(key) != nil,
+		WebSearch:       config.available(key),
 		AvatarUploads:   avatars,
 		ScheduledTasks:  tasks,
 		RequestTraces:   traces && isStaff(r.Context()),

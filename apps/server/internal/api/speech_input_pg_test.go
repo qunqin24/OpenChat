@@ -250,6 +250,18 @@ func TestSpeechInputSettings(t *testing.T) {
 	if get().ModelPriced {
 		t.Error("an unpriced model reads as priced")
 	}
+
+	// An obsolete model must not prevent turning speech input off.
+	f.saveModel(`{"kind":"text"}`)
+	if rec := f.patch(f.admin, `{"enabled":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("disable: %d %s", rec.Code, rec.Body)
+	}
+	if got := get(); got.Enabled || got.Model != f.modelID || got.MaxSeconds != 120 {
+		t.Errorf("after disabling = %+v", got)
+	}
+	if rec := f.patch(f.admin, `{"enabled":true}`); rec.Code != http.StatusBadRequest || get().Enabled {
+		t.Errorf("re-enable with obsolete model: %d %s", rec.Code, rec.Body)
+	}
 }
 
 func TestAudioPriceOnTheModel(t *testing.T) {

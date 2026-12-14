@@ -70,7 +70,7 @@ func TestInterruptedModerationSaveLeavesTheOldSettings(t *testing.T) {
 			t.Errorf("%s: %s after a failed save, was %s", key, after[key], before[key])
 		}
 	}
-	cfg, err := loadModeration(ctx, h.q)
+	cfg, err := loadModerationWithSecrets(ctx, h.q, h.server.secrets)
 	if err != nil || cfg.Mode != ModerationModeOpenai || cfg.OnError != ModerationOnErrorBlock || cfg.Strikes != 5 || cfg.ExemptAdmins {
 		t.Errorf("settings now %+v (%v)", cfg, err)
 	}
@@ -95,7 +95,7 @@ func TestConcurrentModerationSavesDoNotUndoEachOther(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	cfg, err := loadModeration(context.Background(), h.q)
+	cfg, err := loadModerationWithSecrets(context.Background(), h.q, h.server.secrets)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,11 +126,11 @@ func TestModerationSettingsAreNeverReadHalfSaved(t *testing.T) {
 	if rec := h.patchModeration(one); rec.Code != http.StatusOK {
 		t.Fatal(rec.Body)
 	}
-	cfgOne, _ := loadModeration(context.Background(), h.q)
+	cfgOne, _ := loadModerationWithSecrets(context.Background(), h.q, h.server.secrets)
 	if rec := h.patchModeration(two); rec.Code != http.StatusOK {
 		t.Fatal(rec.Body)
 	}
-	cfgTwo, _ := loadModeration(context.Background(), h.q)
+	cfgTwo, _ := loadModerationWithSecrets(context.Background(), h.q, h.server.secrets)
 	valid := map[string]bool{signature(cfgOne): true, signature(cfgTwo): true}
 	if len(valid) != 2 {
 		t.Fatal("the two saves are not told apart")
@@ -148,7 +148,7 @@ func TestModerationSettingsAreNeverReadHalfSaved(t *testing.T) {
 					return
 				default:
 				}
-				cfg, err := loadModeration(context.Background(), h.q)
+				cfg, err := loadModerationWithSecrets(context.Background(), h.q, h.server.secrets)
 				if err != nil {
 					t.Errorf("read: %v", err)
 					return

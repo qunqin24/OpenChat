@@ -194,7 +194,12 @@ func (s *Server) RefreshChannelModels(w http.ResponseWriter, r *http.Request, ch
 		return
 	}
 
-	models, err := discoverChannelModels(r.Context(), ChannelType(channel.Type), channel.BaseUrl, channel.ApiKey)
+	apiKey, err := openCredential(s.secrets, channel.ApiKey)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	models, err := discoverChannelModels(r.Context(), ChannelType(channel.Type), channel.BaseUrl, apiKey)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return

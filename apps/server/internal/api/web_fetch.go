@@ -10,12 +10,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/qunqin24/openchat/apps/server/internal/agent"
 	"github.com/qunqin24/openchat/apps/server/internal/auth"
 	"github.com/qunqin24/openchat/apps/server/internal/db/sqlc"
 	"github.com/qunqin24/openchat/apps/server/internal/httpx"
+	"github.com/qunqin24/openchat/apps/server/internal/secrets"
 	"github.com/qunqin24/openchat/apps/server/internal/tools"
 )
 
@@ -33,20 +32,28 @@ type webFetchConfig struct {
 }
 
 func loadWebFetch(ctx context.Context, q *sqlc.Queries) (webFetchConfig, string, error) {
+	return loadWebFetchWithSecrets(ctx, q, nil)
+}
+
+func loadWebFetchWithSecrets(ctx context.Context, q *sqlc.Queries, box *secrets.Box) (webFetchConfig, string, error) {
 	config := webFetchConfig{Reader: string(tools.ReaderFallback)}
-	raw, err := q.GetSetting(ctx, settingWebFetch)
-	switch {
-	case err == nil:
+	bag, err := loadSettingBag(ctx, q, settingWebFetch, settingWebFetchKey)
+	if err != nil {
+		return config, "", err
+	}
+	if raw, ok := bag[settingWebFetch]; ok {
 		if err := json.Unmarshal(raw, &config); err != nil {
 			return config, "", err
 		}
-	case !errors.Is(err, pgx.ErrNoRows):
-		return config, "", err
 	}
 	if !tools.ReaderMode(config.Reader).Valid() {
 		config.Reader = string(tools.ReaderFallback)
 	}
-	key, err := stringSetting(ctx, q, settingWebFetchKey)
+	rawKey, err := bag.stringVal(settingWebFetchKey)
+	if err != nil {
+		return config, "", err
+	}
+	key, err := openCredential(box, rawKey)
 	return config, key, err
 }
 
@@ -64,7 +71,7 @@ func toWebFetchSettings(c webFetchConfig, key string) WebFetchSettings {
 }
 
 func (s *Server) GetWebFetchSettings(w http.ResponseWriter, r *http.Request) {
-	config, key, err := loadWebFetch(r.Context(), s.q)
+	config, key, err := loadWebFetchWithSecrets(r.Context(), s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -79,7 +86,7 @@ func (s *Server) UpdateWebFetchSettings(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx := r.Context()
-	config, _, err := loadWebFetch(ctx, s.q)
+	config, _, err := loadWebFetchWithSecrets(ctx, s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -91,23 +98,15 @@ func (s *Server) UpdateWebFetchSettings(w http.ResponseWriter, r *http.Request) 
 		}
 		config.Reader = string(*body.Reader)
 	}
-	value, _ := json.Marshal(config)
-	if err := s.q.SetSetting(ctx, sqlc.SetSettingParams{Key: settingWebFetch, Value: value}); err != nil {
+	if err := s.saveCredentialSettings(ctx, settingWebFetch, config, settingWebFetchKey, body.JinaKey); err != nil {
 		httpx.Fail(w, r, err)
 		return
-	}
-	if body.JinaKey != nil {
-		key, _ := json.Marshal(strings.TrimSpace(*body.JinaKey))
-		if err := s.q.SetSetting(ctx, sqlc.SetSettingParams{Key: settingWebFetchKey, Value: key}); err != nil {
-			httpx.Fail(w, r, err)
-			return
-		}
 	}
 	// Never the key itself.
 	slog.InfoContext(ctx, "web fetch settings changed",
 		"reader", config.Reader, "key_changed", body.JinaKey != nil, "actor", auth.MustUser(ctx).Email)
 
-	config, key, err := loadWebFetch(ctx, s.q)
+	config, key, err := loadWebFetchWithSecrets(ctx, s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -125,12 +124,12 @@ func (s *Server) TestWebFetch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	config, key, err := loadWebFetch(ctx, s.q)
+	config, key, err := loadWebFetchWithSecrets(ctx, s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
-	search, _, err := loadWebSearch(ctx, s.q)
+	search, _, err := loadWebSearchWithSecrets(ctx, s.q, s.secrets)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return

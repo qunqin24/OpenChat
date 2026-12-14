@@ -231,7 +231,7 @@ func (s *Server) previewTarget(ctx context.Context, conversationId ConversationI
 // previewBlocked is the web search blocklist as a test; a setting that cannot
 // be read blocks nothing, as the image proxy does not consult it at all.
 func (s *Server) previewBlocked(ctx context.Context) func(string) bool {
-	config, _, err := loadWebSearch(ctx, s.q)
+	config, _, err := loadWebSearchWithSecrets(ctx, s.q, s.secrets)
 	if err != nil {
 		return func(string) bool { return false }
 	}
