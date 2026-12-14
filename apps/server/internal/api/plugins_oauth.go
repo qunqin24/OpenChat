@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -38,11 +39,48 @@ var (
 	errPluginNotOAuth     = httpx.NewError(http.StatusConflict, "plugin_not_oauth", "the plugin does not use people's own accounts")
 	errPluginNotConnected = httpx.NewError(http.StatusConflict, "plugin_not_connected",
 		"your account is not connected to this plugin; connect it on the plugins page first")
+	errInvalidOrigin = httpx.NewError(http.StatusBadRequest, "invalid_origin",
+		"the request's Origin is not trusted for OAuth redirects")
 )
 
+// serverOrigin is the server's own origin from Host and scheme, never trusting
+// an arbitrary client Origin header.
+func serverOrigin(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
+}
+
 // pluginRedirectURI is the callback as the browser reaches this site.
-func pluginRedirectURI(r *http.Request) string {
-	return requestOrigin(r) + pluginCallbackPath
+//
+// Dynamic client registration stores the resulting client_id on the shared
+// plugin row, so an arbitrary Origin header must never be accepted: a signed-in
+// user could otherwise register an attacker's callback domain for the whole
+// site. When PUBLIC_URL is configured it is used verbatim; otherwise an
+// explicit Origin header must match this server's origin or a configured
+// CORS_ORIGINS entry.
+func (s *Server) pluginRedirectURI(r *http.Request) (string, error) {
+	if s.cfg != nil && s.cfg.PublicURL != "" {
+		return s.cfg.PublicURL + pluginCallbackPath, nil
+	}
+	srv := strings.TrimRight(serverOrigin(r), "/")
+	origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
+	if origin != "" && origin != "null" {
+		if origin == srv {
+			return origin + pluginCallbackPath, nil
+		}
+		if s.cfg != nil {
+			for _, allowed := range s.cfg.CORSOrigins {
+				if strings.TrimRight(strings.TrimSpace(allowed), "/") == origin {
+					return origin + pluginCallbackPath, nil
+				}
+			}
+		}
+		return "", errInvalidOrigin
+	}
+	return srv + pluginCallbackPath, nil
 }
 
 // pluginClient is this site as the plugin's OAuth client: the administrator's
@@ -133,7 +171,11 @@ func (s *Server) ConnectPlugin(w http.ResponseWriter, r *http.Request, pluginId 
 		httpx.Fail(w, r, err)
 		return
 	}
-	redirectURI := pluginRedirectURI(r)
+	redirectURI, err := s.pluginRedirectURI(r)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
 	client, err := s.pluginClient(ctx, p, redirectURI)
 	if err != nil {
 		httpx.Fail(w, r, err)

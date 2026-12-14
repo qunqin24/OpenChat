@@ -130,10 +130,44 @@ func TestPluginOAuthConnect(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), "DELETE FROM plugins WHERE id = $1", pluginID) })
 	req := func(method, target string) *http.Request {
-		r := httptest.NewRequest(method, target, nil).WithContext(auth.WithUser(ctx, admin))
+		r := httptest.NewRequest(method, "https://chat.test"+target, nil).WithContext(auth.WithUser(ctx, admin))
 		r.Header.Set("Origin", "https://chat.test")
 		return r
 	}
+
+	// A spoofed Origin must be refused before DCR so an attacker cannot poison
+	// the shared plugin row with an untrusted callback domain.
+	t.Run("rejects untrusted Origin before DCR", func(t *testing.T) {
+		var spoofedPluginID uuid.UUID
+		if err := pool.QueryRow(ctx, `INSERT INTO plugins (slug, name, mcp_url, auth_type) VALUES ($1, 'Spoof', $2, 'oauth') RETURNING id`,
+			"spoof-"+tag, svc.srv.URL+"/mcp").Scan(&spoofedPluginID); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = pool.Exec(context.Background(), "DELETE FROM plugins WHERE id = $1", spoofedPluginID) })
+
+		registered := false
+		svc.onRegister = func() { registered = true }
+		t.Cleanup(func() { svc.onRegister = nil })
+
+		r := httptest.NewRequest(http.MethodPost, "https://chat.test/api/v1/plugins/"+spoofedPluginID.String()+"/connect", nil).
+			WithContext(auth.WithUser(ctx, admin))
+		r.Header.Set("Origin", "https://evil.attacker.invalid")
+		rec := httptest.NewRecorder()
+		s.ConnectPlugin(rec, r, spoofedPluginID)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d (%s), want 400 invalid_origin", rec.Code, rec.Body)
+		}
+		if registered {
+			t.Fatal("DCR endpoint was called despite untrusted Origin")
+		}
+		got, err := q.GetPlugin(ctx, spoofedPluginID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.OauthClientID != "" {
+			t.Fatalf("plugin oauth_client_id = %q, want empty", got.OauthClientID)
+		}
+	})
 
 	// Connect: registered on the fly, PKCE, the resource named.
 	rec := httptest.NewRecorder()

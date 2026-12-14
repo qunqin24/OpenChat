@@ -31,7 +31,7 @@ import (
 var (
 	errSlugTaken        = httpx.NewError(http.StatusConflict, "slug_taken", "another plugin has that short name")
 	errSecretKeyMissing = httpx.NewError(http.StatusConflict, "secret_key_missing",
-		"OPENCHAT_SECRET_KEY is not set, so the header value cannot be stored")
+		"the server credential encryption key is unavailable")
 	errPluginBuiltin = httpx.NewError(http.StatusConflict, "plugin_builtin",
 		"a built-in plugin cannot be deleted; turn it off instead")
 	errPluginNoService = httpx.NewError(http.StatusConflict, "plugin_no_service", "the plugin has no MCP address")
@@ -426,7 +426,12 @@ func (s *Server) RefreshAdminPluginTools(w http.ResponseWriter, r *http.Request,
 		httpx.Fail(w, r, errPluginNoService)
 		return
 	}
-	if err := s.fetchPluginTools(ctx, p, auth.MustUser(ctx).ID, pluginRedirectURI(r)); err != nil {
+	redirectURI, err := s.pluginRedirectURI(r)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	if err := s.fetchPluginTools(ctx, p, auth.MustUser(ctx).ID, redirectURI); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
@@ -476,7 +481,11 @@ func (s *Server) autoFetchPluginTools(r *http.Request, p sqlc.Plugin) {
 	if p.McpUrl == nil || *p.McpUrl == "" || actsAsPerson(p.AuthType) {
 		return
 	}
-	_ = s.fetchPluginTools(r.Context(), p, auth.MustUser(r.Context()).ID, pluginRedirectURI(r))
+	redirectURI, err := s.pluginRedirectURI(r)
+	if err != nil {
+		return
+	}
+	_ = s.fetchPluginTools(r.Context(), p, auth.MustUser(r.Context()).ID, redirectURI)
 }
 
 // storePluginTools keeps the tools a service listed: new ones added, the
