@@ -1,8 +1,12 @@
 # 用量、计费与各类上限
 
-用量账本（含估算）、模型容量上限与在飞预留、并发回答上限、模型对普通用户的开放开关、使用日志分页，以及容量上限的前端。规则摘要见 [AGENTS.md](../../AGENTS.md)；下文为完整设计说明。
+用量账本（含估算）、模型容量上限与在飞预留、并发回答上限、模型对普通用户的开放开关、使用日志分页，以及容量上限的前端。
 
-> 文中「后端约定」「前端约定」「内容审核」等指 AGENTS.md 的章节，细节按主题分在本目录各文件，索引见 [README.md](README.md)。
+## 新增模型请求
+
+1. 选聊天模型走 `pickChannel(ctx, modelID, asker)`。用户请求传 `askerFrom(ctx)`，服务端任务传 `asker{staff: true, …}`。仅代管理员执行时设 `admin`，仅验证能否回答时用 `ignoreCap`。保留 `servingOrder` 和输出前的 `failover`。
+2. 先构造带 `User` 的 `llm.Request`，再 `Begin(Call{InputEstimate: llm.EstimateInput(req)})` → `Reserve` → `Stream` → `End`。`Reserve` 成功后才能创建 `partialStream`。新的请求类型要更新 `usage_logs_kind` 约束。
+3. 容量按请求的 `model_id` 计算，金额在 SQL 中用 `numeric` 比较，避免浮点误差。[图片生成](image-generation-plan.md)和[语音输入](speech-input-plan.md)各有专用的预留和结算方法。
 
 ## 向普通用户开放（`admin_only`）
 

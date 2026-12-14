@@ -1,8 +1,6 @@
 # 文件存储、上传与运维
 
-附件与头像的存储驱动、上传写一次与审核收据、附件清理、版本检查、日志、服务端自带前端。规则摘要见 [AGENTS.md](../../AGENTS.md)；下文为完整设计说明。
-
-> 文中「后端约定」「前端约定」「内容审核」等指 AGENTS.md 的章节，细节按主题分在本目录各文件，索引见 [README.md](README.md)。
+附件与头像的存储驱动、上传写一次与审核收据、附件清理、版本检查、日志、服务端自带前端。
 
 ## 存储驱动与签名地址
 
@@ -32,13 +30,15 @@
 
 ## 附件行消失时的清理
 
-- 附件行消失的地方都要先收集 `storage_key`、删行、再尽力删文件（`internal/api/cleanup.go`，查询在 `queries/cleanup.sql`，用 `DELETE ... RETURNING`，多实例安全）：临时对话 24 小时后、软删除的对话 30 天（`deletedRetention`）后连同消息和附件硬删，从未被消息认领的上传 24 小时后删；改写删掉的提问的附件在提交后立即删（见上）。本地磁盘另有孤儿清扫：`uploads/` 下没有附件行且超过 24 小时的文件会被删，所以数据目录必须和数据库配套，不要拿别的库去指同一个 `./data`。`storage.Backend` 有 `Delete`，`Switch` 会同时从磁盘和 S3 删。
+- 删除附件行时先收集 `storage_key`。改写、重新生成、文件库删除、账号删除和定期清理都在删除行的同一事务里把文件键写入 `pending_file_deletions`。入队失败会回滚整个批次。提交后唤醒后台执行器，进程重启时继续处理未完成的记录。
+- 定期清理默认删除创建超过 24 小时的临时对话、软删除超过 30 天的对话和超过 24 小时仍未认领的上传。每批最多删除 200 条对话或上传记录（`internal/api/cleanup.go`、`queries/cleanup.sql`）。本地孤立文件扫描只处理 `uploads/` 下没有附件行、也没有待删除记录的过期文件。数据目录必须和数据库配套。
+- 删除队列记录入队时本地绝对目录和 S3 端点、区域、桶名的指纹，不含密钥。切换默认写入驱动或轮换凭证不会改变指纹。执行器只在原位置匹配时删除，失败后持续重试，重试间隔最长 6 小时。永久迁移目录或桶前应先清空待删队列。位置已变时可恢复原配置以继续处理。旧版本中没有位置记录的队列项会保留，需要核对原存储后处理，避免删除新位置的同名文件。
 
 ## 库（`/library`）
 
 - 库列出用户在对话里发过的所有文件（`GET /files`，`ListLibraryFiles`），按上传时间倒序，可按图片/PDF 筛选、按文件名搜索（ILIKE，`likeEscaper` 转义）。范围写在查询里：文件和对话都必须是本人的，对话没有软删除、不是临时对话；范围外的文件下载/删除都是 404。
 - 下载走 `GET /files/{id}/download` 拿一个 5 分钟的签名地址，响应是 `Content-Disposition: attachment`：S3 用预签名的 `ResponseContentDisposition`，本地驱动在签名地址后加 `download=1`（不在签名里：它只改变已能读取的文件以何种方式提供）。
-- 删除（`DELETE /files/{id}`）按「附件行消失」的规矩：`DELETE ... RETURNING storage_key` → 提交后 `removeFiles` → 给该对话发 `transcript_changed`。消息本身不改：`parts` 里仍有这个 `AttachmentPart`，`attachmentsFor` 找不到对应行时就作为 `removedAttachments` 返回，前端显示「文件已删除」；模型那边由 `attachmentResolver` 换成「文件已不可用」的说明。改写问题时文件随问题移动（`MoveAttachments`），所以「parts 里有、消息上没有行」就等于被删。
+- 删除（`DELETE /files/{id}`）按「附件行消失」的规矩：`DELETE ... RETURNING storage_key` → 同事务记录待删除文件 → 提交后唤醒执行器 → 给该对话发 `transcript_changed`。消息本身不改：`parts` 里仍有这个 `AttachmentPart`，`attachmentsFor` 找不到对应行时就作为 `removedAttachments` 返回，前端显示「文件已删除」；模型那边由 `attachmentResolver` 换成「文件已不可用」的说明。改写问题时文件随问题移动（`MoveAttachments`），所以「parts 里有、消息上没有行」就等于被删。
 
 ## 头像
 
@@ -49,6 +49,8 @@
 - 版本与检查更新（`api/version.go`，后台 → 系统 →「常规」第一行）：当前版本在编译时写进二进制（`config.buildVersion`，Dockerfile 用 `-ldflags -X` 从构建参数 `APP_VERSION` 写入，发版流程从 tag 传；本地构建是 `dev`，`dev` 不和发布版比较）。**不要再让环境变量决定版本**：以前是镜像里的 `ENV APP_VERSION`，而 1Panel、Portainer 这类面板「升级容器」时会把旧容器的环境变量原样带到新容器，旧镜像的 `APP_VERSION` 盖住新镜像的，升级后的服务一直报旧版本号（v1.1.3 及之前）。最新版本由**服务端**问 GitHub 的 `releases/latest`（不含草稿和预发布），结果在进程里缓存：打开页面时超过 6 小时才再问（`GET /admin/version`），「检查更新」按钮立即问（`POST /admin/version/check`），两次真正的请求至少隔 1 分钟；问失败不报错，带 `checkError` 返回已知的结果。没有管理员打开这一页就从不对外请求。仓库地址是 `releasesLatestURL` 常量，fork 了要改它。
 
 ## 日志与请求编号
+
+- 仅当后台「系统 → 数据」设置 `auditLogRetentionDays` 为 1 到 3650 天时，清理任务才按创建时间删除过期的插件调用（`plugin_calls`）和浏览器操作（`browser_actions`）日志。默认值 0 关闭这项清理。设置读取失败或值无效时也会保留记录。此选项不改变内容审核日志、工具确认记录和请求轨迹的保留期限。
 
 - 日志：`logging.WithFields`/`Annotate` 把请求编号、用户等放进上下文，所有带 ctx 的 `slog.*Context` 行都会自动带上（`auth.Require` 标 `user_id`，请求日志补 `conversation_id`）；后台运行没有请求上下文，用 `ex.logger()`，它带 run、对话、用户、模型、渠道。响应头 `X-Request-Id` 是请求编号（`httpx.RequestID` 生成：12 位小写 base32 随机串，不含主机名，也不采用客户端送来的 `X-Request-Id`——chi 自带的两样都做，所以没用它），前端在发送失败的提示里显示它，回答失败的提示显示 run id 前 8 位（`ErrorId`），用户反馈时报这个编号。`LOG_FILE` 设了就把同样的 JSON 日志写一份到文件、按大小轮转（镜像默认 `/app/data/logs/openchat.log`，在数据卷上，换容器也不丢）。新写的日志行尽量带 ctx，别丢掉这些字段。
 

@@ -1,7 +1,5 @@
 # 认证
 
-> 规则摘要见 [AGENTS.md](../../AGENTS.md)；本文是完整设计说明。文中「后端约定」「前端约定」等指 AGENTS.md 的章节，细节按主题分在本目录各文件，索引见 [README.md](README.md)。
-
 HttpOnly Cookie 会话，库里只存 token 的 SHA-256；前端从不接触 token，靠 `/auth/session` 判断登录状态，API 客户端必须 `credentials: 'include'`。用户名不能含 `@`（数据库约束保证，登录框同时接受用户名和邮箱）。第一个注册的账号成为管理员（见下「注册」）；最后一个启用的管理员不能被降级或停用：凡是可能让管理员减少的改动（`PATCH /admin/users/{id}` 和 `POST /admin/users/bulk` 的改角色、停用）都在**一个事务里先拿 `LockAdminMembership`（事务级 advisory lock）**，再读目标、更新、数启用的管理员（0 个就回滚，409 `last_admin`），不能「先数后写」分成两步，否则两个管理员同时互相降级会都读到「还有两个」而都成功、一个不剩；批准（`approved`）不会减少管理员，不排队。新增任何能降级或停用账号的路径都要走这把锁（测试在 `admin_last_admin_pg_test.go`，用自己的库，因为数的是全库的管理员）。改密码会清掉其会话，已开着的页面下一次请求得到 401 就被带去登录页（见前端约定）。自助接口（`PATCH /auth/me`、`POST /auth/password`）刻意不带角色和停用字段。
 
 ## App 的会话（bearer token）
@@ -47,7 +45,7 @@ HttpOnly Cookie 会话，库里只存 token 的 SHA-256；前端从不接触 tok
 
 ## 删除账号
 
-- 后台 → 用户，行菜单「删除账号」，要输入账号名确认（`DELETE /admin/users/{id}`，`api/admin_delete.go`）。不能删自己（409 `self_delete`），不存在的账号 404。
+- 后台 → 用户，行菜单「删除账号」，要输入账号名确认（`DELETE /admin/users/{id}`，`api/admin_delete.go` 的 `DeleteUser`）。不能删自己（409 `self_delete`），不存在的账号 404。
 - 一个事务里：`LockAdminMembership` → 读目标 → `CancelUserRuns`（标记停止）→ `LabelDeletedUserUsage`（用量行写上 `deleted_user` = 当时的名字）→ `DeleteAccount`（删用户，会话、对话、消息、run、附件、记忆、定时任务、轨迹都级联删，同一语句交回附件和头像的 storage key）→ 若删的是启用的管理员就数一遍剩下的（0 个则 409 `last_admin` 回滚）。提交后 `runner.Cancel` 停掉那些 run、尽力删文件。
 - 用量行保留（金额和容量上限从账本算），`user_id` 由外键置 NULL；使用日志和仪表盘里显示「已删除的账号：名字」；没有账号也没有删除标记的行（旧版本留下的请求）显示「无账号」。审核日志的 `user_id` 同样置 NULL。
 

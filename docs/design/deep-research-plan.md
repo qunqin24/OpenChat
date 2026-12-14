@@ -2,6 +2,14 @@
 
 > 状态：第 1 期已实现，随 v1.5.0 发布（2026-11-03 定的取舍见 §3、§6、§10）；第 2 期（证据登记表等，§9）仍是方案。目标是在只用免费搜索（`FreeSearch` 的 Exa / Parallel / Firecrawl / Keenable 免 key 轮换）的情况下，产出可信、带引用、结构完整的研究报告。和 [沙箱方案](sandbox-plan.md) 相互独立：深度研究不需要沙箱，报告里要画数据图表时才会用到它。
 
+## 实现约束
+
+- 仅用户能从「+」发起。`<deep-research/>` 独占首行，排在技能行之前。改动时同步检查 `skillMessage`、`parseSkills`、`splitResearch` 和 `personWords`。
+- `api/research.go` 的计划阶段通过 `pendingCall` 等待用户回答 `research_plan`。`POST /conversations/{id}/research-plans/{callId}` 收到 `start` 才续接计划并置 `runs.research = true`。`revise` 另起计划，`cancel` 只写结果。
+- 计划前检查月额度 `deep_research_monthly`（默认 10，管理员不限），超限返回 429 `research_limit`。`start` 在事务内先取 `LockResearchStarts` 再计数并写 `research_starts`，删除 run 不退次数。搜索和网页读取不计次数。
+- `researchPhaseOf` 区分计划、研究和研究员。三者都用 `forceWeb`，保留对话的联网偏好。研究 run 独立于子智能体开关，最多派 `researchMaxSubagents` 个前台研究员。研究员只拿短摘要，先少量搜索，再读完 5 到 8 个一手来源。主 Agent 用 `document` 的 `append` 分节写报告并附来源。
+- 免费搜索由进程级 `tools.DefaultFreeGate` 限制各服务并发并在失败后冷却。`tools.CachedSearch` 将跨用户共享的结果存入 `search_cache`，一般保留 24 小时，限定最近一天的查询保留 1 小时。
+
 ## 0. 结论先行
 
 - **报告好不好，主要看花了多少 token、读了多少来源，搜索引擎本身影响不大。** Anthropic 的分析里，token 用量单独就解释了 BrowseComp 成绩差异的 80%，工具调用次数和模型是另外两个因素。所以免费搜索也能出好报告，前提是**少搜多读**：搜索只用来找入口，篇幅花在读一手来源上。

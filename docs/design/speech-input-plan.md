@@ -2,6 +2,12 @@
 
 > 状态：第一期实现中（2026-11-13 定）。相关：[image-generation-plan.md](image-generation-plan.md)（同一套「专用模型 + 后台一页 + 按量计价」的做法）、[usage-and-limits.md](usage-and-limits.md)（账本、预留、容量上限）、[moderation.md](moderation.md)。
 
+## 实现约束
+
+- `hooks/use-dictation.ts` 与 `chat-core/src/speech-input.ts` 将录音送到 `POST /transcriptions`（`api/speech_input.go`、`providers/openai/transcriptions.go`）。录音不落盘、不入库，转写完即丢。结果只插入输入框，用户发送时整条审核。若将结果直接交给模型，需要先确定审核方式。
+- 后台选 `model_overrides.kind = 'transcription'` 的模型，`transcriptionChannels` 校验用途、`admin_only` 和容量，按 `servingOrder` 选渠道。请求带用户标识，走 `Begin(Call{Kind: transcription, AudioSeconds})` → `Reserve` → 转写 → `EndTranscription`，仅未返回结果时换渠道。
+- 单段受 25 MB 和后台时长限制，费用受模型容量限制，无个人每日分钟上限。配置 `model_overrides.audio_price` 时按秒数除以 60 乘以分钟价结算。优先用服务商报告的秒数，使用客户端秒数时标记为估算。
+
 ## 0. 结论先行
 
 - **做什么**：输入框里一个麦克风按钮。点一下开始录，再点确认（或取消），录音发给服务端转成文字，文字插进输入框光标处，**不自动发送**——用户看一眼、改一改再发。ChatGPT 的「听写」、Open WebUI 的 `VoiceRecording` 都是这个形态。语音对话（边说边答）不在第一期。

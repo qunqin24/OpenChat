@@ -38,12 +38,13 @@
 
 ### 2.1 内置插件与图标（2026-11-03）
 
+- 内置服务在 `plugins/local.go` 注册为 `openchat:<名字>`（`plugins.LocalScheme`）。仅接入公开只读、无需账号或只需管理员提供一个密钥的服务。经 `plugins/localkit` 使用 `GuardedClient`、声明 User-Agent 并保留进程级请求间隔。`Options.Secret` 接收管理员配置的请求头值。保留 arXiv 每 3 秒最多一次的限制，不接入需要绕过人机验证的服务。
 - **内置插件**定义在 `internal/plugins/builtin.go`，每次启动时补上库里还没有的（`plugins.builtin` 记定义的键），**默认关闭**：要等管理员把自己那部分配好（比如 GitHub 的 OAuth App）再打开。管理员可以改、可以关，不能删（409 `plugin_builtin`）；短名已被管理员自己的插件占用时跳过。
 - 第一个内置插件是 **GitHub**：官方托管的 MCP 服务 `https://api.githubcopilot.com/mcp/`，每人用自己的账号授权。实测它的受保护资源元数据指向 `https://github.com/login/oauth`，GitHub 不支持动态注册客户端，所以管理员要先在 GitHub 上注册一个 OAuth App（回调地址指向本站），等账号授权做好后在后台填 client ID 和 secret。
 - 第二个内置插件是 **arXiv**（2026-11-03）：arXiv 没有官方 MCP 服务，就在 OpenChat 进程里跑一个（`internal/plugins/arxiv`）。地址写成 `openchat:arxiv`（`plugins.LocalScheme`），连接时不走网络，用 SDK 的内存传输（`plugins/local.go`）；后台列表的「服务」显示「OpenChat 内置」。三个只读工具：`search_papers`（关键词或 arXiv 检索语法，可按分类、日期过滤，按相关度/提交/更新排序）、`get_paper`（完整元数据）、`read_paper`（全文，先读 arXiv 生成的 HTML，没有就读 PDF，按段续读，最近读过的缓存 30 分钟）。不需要账号，管理员打开、拉取工具即可。按 arXiv 的使用条款，进程内所有对 arXiv 的请求排队，每 3 秒至多一个。arXiv 的检索很朴素：普通词逐个必须出现、常用词不入索引，所以去掉常用词、保留引号里的短语，工具说明让模型优先用引号短语或 `ti:`。
 - **图形颜色**（2026-11-06，`plugins.icon_ink`）：图标默认按底色自动选黑或白，品牌色不是这两种时（麦当劳红底黄拱门）由管理员填，空着照旧。Notion 的图形本身是白底黑框，底色得是白的，画在黑底上就反了。
 - **内置插件带技能**（2026-11-03）：GitHub 的 `github-work`、arXiv 的 `arxiv-research`，文件在 `internal/plugins/builtin_skills/<键>/<技能>/`，随二进制发布，启动时写进插件的技能（`EnsureBuiltinSkills`，`app_settings.builtin_plugin_skills` 记每个技能上次发布的哈希：没写过的补上；内容仍是上次发布那版的更新到新版；管理员改过的、删掉的都不动）。插件的技能只在插件有未禁用的工具时进快照：实测一个启用了却没拉取工具的 arXiv，模型读了技能找不到工具，转去网页搜索。
-- **工具自动拉取**（2026-11-03）：添加插件、改了地址或认证时自动拉一次；要账号的插件在管理员第一次连上自己的账号时拉；进程内的内置插件每次启动时拉。拉不到不影响保存。
+- **工具自动拉取**（2026-11-03）：新增插件、改地址或认证方式时调用 `autoFetchPluginTools`。需要账号时在管理员首次连接后拉取，进程内插件每次启动经 `ListBuiltinPluginTools` 拉取。失败不影响保存，支持手动重试。刷新只更新工具描述，保留管理员设定的 `allow`、`confirm` 或 `blocked`。
 - **Notion**（2026-11-06）：官方托管的 MCP 服务 `https://mcp.notion.com/mcp`，每人用自己的账号授权、选工作区。实测它的受保护资源元数据指向 `https://mcp.notion.com` 自己，有 `registration_endpoint`，所以不用注册 OAuth App：第一个连接的人当场动态注册，之后共用这个客户端；只有一个 scope `default`，不填。工具名带连字符（`notion-search`、`notion-fetch`……），CodeMode 目录按 `tools.notion["notion-search"]` 写出。带技能 `notion-work`：先搜后读、数据库先读结构再查、改页面用定点替换并看 `warnings`、注意速率限制。
 - **又一批进程内的内置插件**（2026-11-03）：OpenAlex（论文的引用、参考文献、学者，`plugins/openalex`；按每日额度计费，不填 key 时同一 IP 的人共用很小的免费额度，所以插件的认证方式是「请求头」，管理员把 key 填成值，服务当 `api_key` 发）、天气（Open-Meteo，`plugins/weather`；按名字查地点时按名字的文字选语言，地理编码只匹配所问语言的名字；Open-Meteo 对非商业用途免费）、维基百科（`plugins/wikipedia`；`zh` 转简体，`zh-tw`/`zh-hk` 繁体，给出条目在其他语言的标题）、Hacker News（`plugins/hackernews`，Algolia 的接口；讨论按楼层顺序给，最多 2 万字）。各带一个技能。共用 `plugins/localkit`。
 - linux.do（2026-11-03 评估，不做）：它全站对非浏览器客户端开 Cloudflare 验证，现成的 linuxdo-mcp 靠用户本机 Chrome 的 `cf_clearance` 过盾；放到服务器上只能让无界面浏览器伪装成真人去过盾，这等于绕过站点的机器人检测，不做。管理员可以自己部署后当普通远程插件接入。
@@ -67,12 +68,14 @@
 
 ## 5. 认证与令牌
 
+判断个人身份统一用 `actsAsPerson`，覆盖 OAuth 与用户自填令牌。列工具、取令牌时经 `pluginInstall` 和 `tokenFor` 校验凭证绑定。由 `pluginToken` 负责取值和刷新，禁止直接读取凭证列。密钥文件权限为 0600，密钥不得返回给客户端或写入日志。
+
 - **无认证**：内部服务或公开服务。
 - **固定请求头**：管理员填 `Authorization: Bearer …` 之类，所有人共用一个身份。适合只读的公共数据源；写操作要慎用，因为所有人都以同一个身份写。管理员填的这个值也加密存储。
 - **每人 OAuth**：按 MCP 授权规范走 OAuth 2.1 + PKCE：
   - 先请求 MCP 地址拿 401，读 `WWW-Authenticate` 里的受保护资源元数据（RFC 9728）找到授权服务器，再读授权服务器元数据；
   - 客户端注册优先用 **Client ID Metadata Document**（我们在 `https://<站点>/oauth/client.json` 放一份客户端元数据，用这个网址当 client_id，2025-11 版规范起的首选）；不支持就退到**动态注册**（RFC 7591）；都不支持就让管理员填预先注册的 client_id/secret；
-  - 回调地址 `https://<站点>/api/plugins/oauth/callback`，`state` 一次性、绑定用户和插件，带 `resource` 参数（RFC 8707）；
+  - 回调地址 `https://<站点>/api/v1/plugins/oauth/callback`，`state` 一次性、绑定用户和插件，带 `resource` 参数（RFC 8707）；
   - 存 access token、refresh token、过期时间；过期前自动刷新，刷新失败标记为「需重新连接」。
 
 **已实现的连接流程**（2026-11-03，`api/plugins_oauth.go`、`internal/plugins/oauth.go`）：
@@ -110,9 +113,19 @@
 - 不放进数据库：密钥和密文放在一起，数据库导出泄露时等于没加密。所以备份要把数据目录和数据库一起备份；只恢复数据库，所有凭证都解不开，用户需要重新连接，管理员要重新填请求头。
 - 文件写不进去（目录只读）时插件凭证功能不可用，后台插件页提示原因，其他功能照常；文件存在但内容不对则拒绝启动，免得新存的凭证用错的密钥加密。
 - 密文带密钥版本号，以后可以轮换。
-- 渠道的 API Key 现在是明文存库的，第一期不动；以后可以用同一把密钥迁移过去。
+- 渠道、S3、联网搜索、网页读取、审核和图片搜索的外部凭证共用这把密钥。读取兼容历史明文，非空新凭证必须加密，没有密钥时保存返回 409 `secret_key_missing`。设置和凭证一起提交。
+- 迁移旧明文用 `adminctl -reencrypt-secrets -data-dir <服务的数据目录>`。它只读取已有的部署密钥，优先顺序为 `OPENCHAT_SECRET_KEY`、`OPENCHAT_SECRET_FILE`、数据目录的 `secret.key`。它在单个事务中锁定相关行并核验已有密文，核验失败会退出并回滚。全明文库没有可供核对的密文，执行前需确认所用密钥与运行服务一致。
 
 ## 6. 在对话里：CodeMode
+
+### 调用与确认
+
+- `api/plugin_code.go` 和 `internal/codemode` 将 `tools.<短名>.<工具>()` 交给 `pluginHost.Call`。直接列出的工具（`plugins.direct_tools`，`<短名>__<工具>`）也走同一入口。goja 只注入 `tools`、`search`、`console`。禁止开放 `fetch`、定时器和模块，保留时长、次数、并发、输出和内存上限。
+- 每次调用重新用 `GetUsablePluginTool` 查权限、安装和连接状态，校验 `inputSchema` 后再取令牌。管理员禁用的工具不能调用。`users.plugin_calls = allow` 可免去该用户的确认，包括定时任务。子 Agent 仍只能用派出时点名的插件里设为 `allow` 的工具，范围由 `conversations.plugins` 和 `scopedPluginTools` 限定。
+- 仍需确认时，子 Agent、无人值守的 run（`runs.unattended`）和缺少调用 ID 的请求直接拒绝。其余在原调用处等 `AnswerPluginConfirmation`，通过 `codemode.Pause` 暂停计时，最多等 10 分钟。审计只写 `plugin_calls`，不记参数和结果。
+- 工具进度用 `agent.ReportProgress`（`ToolSlot.progress`、`tool_progress`），提交后再推送，只给界面。图片存入随 run 删除的 `tool_images`，结果中的 `ToolResultPart.Images` 只存引用。`agent.BuildContext` 在本轮工具结果后追加用户消息，`attachmentResolver.picture` 负责读取。
+
+### 工具接口
 
 照 OpenCode 的 CodeMode（`packages/codemode`、`packages/core/src/codemode/`）：插件工具不逐个列给模型，模型写一段 JavaScript 调它们。
 
@@ -160,6 +173,8 @@ CodeMode 本身就是答案：工具定义只有 `plugin_code` 一个，目录�
 
 ## 9. 和现有功能的关系
 
+- 第一次提供 `plugin_code` 时将目录写入 `conversations.plugin_catalog`。后续安装、卸载通过 `PluginNote` 告知模型，保持系统提示词前缀不变。
+- 插件技能由 `skills.Store.ForPlugin` 隔离。其他技能查询必须限定 `plugin_id IS NULL`。`ListSnapshotSkills` 只取本人已安装的插件技能，要求插件至少有一个可用工具或属于纯技能插件。插件技能由管理员维护，免审。
 - **子 Agent**：默认没有 `plugin_code`；派出时用 `plugins` 参数点名插件（像点名技能一样，记在子对话的 `conversations.plugins`，只能点名有「始终允许」工具的已装插件），它的目录和 `search()` 只有点名插件里「始终允许」的工具，别的工具在脚本里不存在，调用时也再查一次权限。
 - **深度研究**：研究员同上，可以用点名插件里始终允许的工具（比如查公司知识库）。CodeMode 对研究员尤其有用：一段脚本查十几次，只把整理好的结果交回。
 - **定时任务**：任务以用户身份运行，可以用他已连接的插件；调度器起的 run 记为无人值守（`runs.unattended`，「立即运行」不算），需确认的调用不等，直接按拒绝抛错并说明。以后可以加「允许这个任务调用 X」。

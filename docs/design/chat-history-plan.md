@@ -2,6 +2,14 @@
 
 > 状态：第 1、2 期和评测已实现（2026-11-10）。第 3 期（后台整理）和自动提取记忆决定不做（2026-11-10，见 5.2）。相关：[conversations.md](conversations.md)（个人记忆、快照、引用其他对话、搜索）、[moderation.md](moderation.md)（快照时的审核）、[sub-agents.md](sub-agents.md)。
 
+## 实现约束
+
+- `Store.ChatHistoryAvailable` 每次请求检查用户与站点的 `chat_history` 开关（默认均开）。`memory.Snapshot.Recent`（`memory/recent.go`）随快照固定顺序，按当前开关渲染。临时对话不参加清单或搜索，也不提供工具。
+- 清单和 `tools/chat_history.go` 的查询限定当前用户、`kind = 'chat'`、非临时、未删除、排除当前对话，消息要求 `status <> 'blocked'` 且 `origin IS NULL`。清单只用用户消息并排除定时任务对话。用户消息经 `words.Typed` 去包装。标题经 `Store.TitleChecked` 校验 `conversations.title_checked_hash`，用户改名后在快照时重审，模型生成的标题写入时记为已检查。其他历史内容不重复审核。
+- 保存清单走 `Store.saveSnapshot`。软删除事务先取 `LockRecentChats` 再锁对话，并在提交前 `RemoveFromRecentChats`，避免互相引用的对话并发删除时死锁。见[删除顺序](conversations.md#删除对话会取消-run)。
+- 定时任务可以用 `chat_history`，子 Agent 和深度研究各阶段不可用。`Scope.State` 记录本轮已找到的对话，默认去重。保留子串匹配和 Go 排序，不引入向量库或全文检索引擎。
+- 改提示词、工具说明、清单或搜索预算前后各跑一次 `go run ./cmd/evalhistory` 并比较通过率。命令在 `apps/server` 下执行，需要 `make ser` 和真实模型。
+
 ## 0. 结论先行
 
 新开的对话要能接上之前聊过的事。做了前两层，第三层不做：

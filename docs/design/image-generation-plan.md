@@ -2,6 +2,14 @@
 
 > 状态：**第 0 期已实现**（2026-11-05：`catalog.DefaultKind` 先读 models.dev 的 `type`，`ListServedModels`、`ModelProfile`、`ListCatalogModelsForChannel` 带出 `model_type`）。**第一期后端已实现**（2026-11-05：迁移、`llm.ImageClient` 与两个适配器、`usage.Meter.EndImages` 与按张计价和预留、`image_generate` 工具、存图与认领、`DeleteAnswerTo` 收 key、提示词审核、三道张数上限与个人配额、后台接口 `/admin/image-generation`、`/files/{id}/view`、契约；与方案的出入见 §17）。**第一期前端已实现**（回复里的图与「拿来改」、后台「图片生成」页），随 v1.5.0 发布。§16 的十一个问题都已由用户拍板（2026-11-05）并落到正文，没有待定的问题。相关：[usage-and-limits.md](usage-and-limits.md)（账本、预留、容量上限）、[storage-and-files.md](storage-and-files.md)（存储、配额、收据、清理、库）、[moderation.md](moderation.md)、[plugins-plan.md](plugins-plan.md)（`tool_images`、工具进度）、[conversations.md](conversations.md)（改写/重新生成删行）。
 
+## 实现约束
+
+- `image_generate` 调用后台选定的 `model_overrides.kind = 'image'` 模型。首次请求在 `Scope.State` 确定工具可用性。定时任务可用，子 Agent 与深度研究不可用。所有对话的用户图片前都由 `agent.labelPictures` 加 `[Image img_…]`（`ImageHandle`）。
+- `imageChannels` 检查用途、`admin_only` 和容量，按 `servingOrder` 选渠道。`Begin(Call{Kind: image, Images, ImageTokens})` → `Reserve`（含按张输出预留）→ `Generate` → `EndImages`。配置 `model_overrides.image_price` 时按张计费。安全拒绝（`refusal`）不换渠道。
+- 提示词以 `image_prompt` 送审，拒绝不计违规，生成结果不审。编辑时用 `receiptOf` 核对原图，生成图看 `attachments.sha256`，用户上传图看消息零件的摘要。
+- 同时限制单次、单 run 和每人每天的张数。每日额度在 `LockImageQuota` 下统计 `image_requests`，失败退回。`users.image_daily` 优先于全站设置，管理员免每日额度。
+- 写图前按实际大小过 `roomFor`，生成图记 `attachments.origin = 'generated'` 和 `run_id`。保存工具结果时同一事务通过 `ToolResult.Files` → `ClaimRunFiles` 认领。`ListPendingAttachments` 排除生成图。24 小时未认领的清理，删除工具结果行时收集 `storage_key` 并走[附件清理](storage-and-files.md#附件行消失时的清理)。
+
 ## 0. 结论先行
 
 - **入口：第一期只做工具。** 给聊天模型一个 `image_generate` 工具（照 Open WebUI 原生函数调用模式的 `generate_image`/`edit_image`、ChatGPT 的做法），模型自己写提示词、决定比例，用户用自然语言「再亮一点」「把猫换成狗」反复改。任何能调工具的聊天模型都能用，出图的是管理员在后台指定的**图片模型**（`model_overrides.kind = 'image'`）。后台开着就在所有对话里提供、所有人都能用，由模型自己判断什么时候出图，没有「+」菜单开关；限制由管理员在后台设。「在选择器里直接选图片模型对话」放第二期（§3）。
@@ -192,7 +200,7 @@ type ImageResponse struct {
 - `internal/agent`：`tools.go`（`ToolResult.Generated`）、`execution.go`（写工具结果行时认领）、`context.go`（用户图片前的 id 行）、`attachments.go`（按短 id 解析）。
 - 查询：`queries/attachments.sql`（插入生成的图、认领、按短 id 找）、`queries/messages.sql`（`DeleteAnswerTo` 返回 key）、`queries/image_requests.sql`、`queries/usage_logs.sql`。
 - 前端：`packages/chat-core`（转录类型、`image-ref` 行的拆解与测试、语言文件）、`apps/web/src/components/chat/GeneratedImages.tsx`、`ToolActivity.tsx`、`MessageItem.tsx`、`Composer.tsx`（「拿来改」芯片）、`LibraryPage.tsx`（生成标记与筛选）、`features/admin/`（图片生成页、模型设置、用户编辑里的每天配额、使用日志）；`apps/mobile`（显示与占位）。
-- 文档：本文改成实现记录；`AGENTS.md` 加「图片生成」一节；`docs/design/README.md` 索引。
+- 文档更新本文的实现约束和[设计索引](README.md)。
 
 **第二期**：`runs` 的图片 run 标记与执行器、选择器分组、输入框参数；`llm` 的助手输出图片零件、Gemini/OpenRouter 解码；OpenAI `partial_images` 预览。
 

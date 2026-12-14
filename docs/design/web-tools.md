@@ -1,6 +1,22 @@
 # 联网：搜索与读网页
 
-模型的两个联网工具在 `apps/server/internal/tools`，只有对话开着联网时才提供（`UsesWeb`）。后台「联网搜索」设置在 `api/web_search.go`。规则摘要见 [AGENTS.md](../../AGENTS.md)「联网」一节。
+模型的两个联网工具在 `apps/server/internal/tools`，只有对话开着联网时才提供（`UsesWeb`）。后台「联网搜索」设置在 `api/web_search.go`。
+
+## 请求与结果检查
+
+- 搜索后端支持 `recency` 和 `sites` 时先传给后端，`WebSearch.Run` 对返回结果再过滤一次。模型用错工具时调整提示词或工具说明，保留模型的原始输出。
+- 转录写入前经 `agent.EncodeParts` 和 `PlainText` 清理 NUL，避免直接写入 `parts` 或 `content` 时被 Postgres 拒绝。
+- 链接悬浮卡片（`api/link_previews.go`、`MarkdownLink`）只请求 `ToolResultMentions` 确认在本对话工具结果中出现过的地址。经 `GuardedClient` 访问，原地址和重定向地址都要查 `Blocklist`。悬停不能触发对模型随意拼出的 URL 的请求，查询参数可能携带对话内容。
+
+## 模型原生联网搜索
+
+- 后台「联网搜索」保留总开关，在「搜索服务」中用滑块二选一，切换立即保存。沿用已有的 `web_search.preferNative` 字段，`false`（默认）只用第三方搜索，`true` 只用模型原生联网。切换保留第三方服务、密钥及搜索参数。网页读取（`web_fetch`）独立设置，用户仍可在对话里关闭联网。
+- 黑名单里有规则时不能选择原生联网，界面和接口同时限制。保存非空名单会关闭原生联网，清空名单后需要管理员手动切换。
+- 模型市场的「原生联网」标记表示至少一个已配置渠道的协议与该模型匹配。渠道停用或站点关闭联网时仍显示能力标签，渠道启停状态单独展示。市场和执行共用 `api.nativeSearchOptions` 和 `resolveSearchTool`，并检查模型类型和工具调用设置。执行以本次请求实际选中的渠道为准，换渠道后重新判断。兼容中转是否真正转发搜索工具仍取决于上游。
+- 后台「模型市场 → 模型设置 → 用途与能力 → 原生联网工具」按模型 ID 设置。默认自动识别（`model_overrides.native_search_tool` 为空），按模型名称和渠道协议选择。可单独关闭（`off`）或为自定义模型名指定工具。选回自动识别只清除这一项，重置整个模型会清除全部覆盖。原生工具只对启用了工具调用的文本模型生效，不能绕过站点模式、黑名单或对话开关，也不改变第三方搜索。
+- 可选工具按渠道协议给出。Responses 用 `web_search`，OpenAI 和 OpenAI 兼容渠道还可选择旧版 `web_search_preview`。Messages 用 `web_search_20250305`，Gemini 用 `google_search`，兼容百炼扩展的 Chat Completions 可用 `enable_search`。手动指定前应确认上游支持相应扩展。保存时至少一个已配置渠道须匹配，运行时仅在匹配的渠道上生效。更换渠道或协议后重新判断，不自动改写模型的选择。
+- [OpenAI Responses](https://developers.openai.com/api/docs/guides/tools-web-search) 和 [xAI Responses](https://docs.x.ai/developers/tools/web-search) 用 `web_search`，[Claude Messages](https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool) 用 `web_search_20250305`，[Gemini](https://ai.google.dev/api/generate-content) 用 `googleSearch`，[百炼](https://help.aliyun.com/zh/model-studio/web-search/) 的部分通义模型走 Chat Completions 的 `enable_search` 或 Responses 的 `web_search`。原生搜索由服务商执行，搜索费用可能另收。用量账本继续按模型请求记录 token。
+- 原生请求不同时声明本地 `web_search`，其他工具（包括 `web_fetch`）保留。服务商返回的引用经 `providers.WebSources` 转为有数量及长度上限的 HTTP(S) 链接，不把服务商执行的工具再派发给本地。原生模式下，模型或渠道不支持时不提供搜索工具。如果渠道在产生任何输出前明确拒绝搜索工具或工具组合，本次运行会在不使用搜索的情况下重试，不向第三方服务发送查询。第三方搜索的测试接口只在第三方模式可用。
 
 ## `web_search`（`websearch.go`、`freesearch.go`）
 

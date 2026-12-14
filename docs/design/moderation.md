@@ -1,7 +1,5 @@
 # 内容审核
 
-> 规则摘要见 [AGENTS.md](../../AGENTS.md)；本文是完整设计说明。文中「后端约定」「前端约定」等指 AGENTS.md 的章节，细节按主题分在本目录各文件，索引见 [README.md](README.md)。
-
 用户发的一切都以运营者的上游账号（OpenAI、Anthropic、中转站）名义发出，违规内容会让这些账号被封。所以：用户新发的输入先审核再发给模型，拒绝的记日志，反复违规的账号被停用；上游请求再带一个用户标识，万一被封也能定位到人。代码在 `internal/api/moderation*.go`、`end_user.go`，查询在 `queries/moderation.sql`。
 
 ## 检查什么、在哪儿
@@ -30,6 +28,7 @@
 
 ## 日志与处罚
 
+- 删除账号后，`moderation_events.user_id` 通过 `ON DELETE SET NULL` 置空。保留列的可空性和历史审核记录。
 - `moderation_events`（迁移 `…_content_moderation.sql`）：只记被拒绝的，不记通过的。`user_id`（`SET NULL`）、`conversation_id`（`SET NULL`）、`source`（`send|edit|answer|instructions|memory|snapshot|task|task_run|document|skill`，`instructions`/`memory`/`snapshot` 见「自己写下的文字」，`task`/`task_run`/`document` 见上「检查什么、在哪儿」；当前的 CHECK 约束在迁移 `20261102072347_skills.sql`）、`mode`、`categories`、`excerpt`（原文前 500 字，运营者自己的记录，只有管理员能读）、`action`（目前只有 `blocked`）、`sanction`（这条事件触发了处罚才有：`disabled`）。90 天后由清理循环的 `purgeModeration` 删。**不要给这张表加"user_id 必须非空"的约束**：用户行删除时外键置空会撞上它。
 - 接口（都在管理员分组，非管理员 404）：`GET /admin/moderation/events`（游标分页 `(created_at, id)`，过滤 `userId`、`category`，游标只对发出它的那组过滤有效）。
 - 处罚在 `recordBlocked`：**一个事务**里按主体（`user:<id>`）取 advisory lock、写事件、数窗口内的违规、够了就处罚，所以并发的违规请求不会各数少一条。处罚只有停用账号：和管理员停用一样走 `AdminUpdateUser` 的 `disabled`，原因记为 `moderation`，**会话不删**，已开着的页面下次请求得到 403 `account_disabled` 并跳到停用页，说明窗口内被拦了几条、涉及哪些类别（见认证文档）；**管理员永远不自动停用，只记录**——这一条靠锁保证：够次数要处罚账号时，先在同一个事务里拿 `LockAdminMembership`（`UpdateUser`、`BulkUpdateUsers` 改管理员资格时拿的同一把锁），**拿到锁之后才读角色**，是管理员就只记录，不是才停用。否则"读到是普通成员 → 同时被提升 → 照样停用"会留下被停用的管理员。锁的顺序是先主体锁（`LockModerationSubject`）再管理员锁，`UpdateUser` 只拿管理员锁，拿着管理员锁的没有谁会去等主体锁，所以不会死锁。（若先处罚、后被提升，那是管理员对一个已停用账号做的提升，不算违反。）计数**从该主体上一次被处罚之后**算起，所以管理员启用账号后重新来过，不会下一条消息又触发。触发处罚的那个请求直接以处罚作答（`moderate` 里 `recordBlocked` 的结果）：403 `account_disabled` 带原因，页面随即换成停用页。

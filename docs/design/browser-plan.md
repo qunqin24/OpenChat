@@ -2,6 +2,14 @@
 
 > 状态：**第一期已实现**（2026-11-03）：`internal/browser`（会话、快照、出站代理）、`api/browser.go`（后台设置、自检、操作记录）、`api/browser_tool.go`（工具与确认）、`deploy/docker-compose.browser.yml`。与方案的出入见 §11。2026-11-03 已定：第一期只给管理员；自建 `browserd` 容器；用户在「+」菜单里手动开；`web_fetch` 不加浏览器读取。§10 还有两条待定。相关：[web-tools.md](web-tools.md)（`web_search`/`web_fetch`）、[sandbox-plan.md](sandbox-plan.md)（§7 的「浏览器容器」就是这里）、[plugins-plan.md](plugins-plan.md)（确认卡片、CodeMode、工具图片）。
 
+## 实现约束
+
+- `browserOffered` 仅允许管理员从「+」开启 `conversations.browser`，子 Agent 和深度研究不可用。`runChoice.browserOn` 同时启用联网。首次请求时将是否提供工具存入 `Scope.State`，中途关闭在下一次 run 生效。
+- 所有流量经 `browser.Proxy`。创建上下文时设置 `ProxyServer` 和 `<-loopback>`。代理只接收 `browserd` 地址及后台登记网段的连接。拨号时用 `tools.PublicAddress` 校验公网地址，拦截屏蔽站点和本站，只允许 80、443 端口。
+- `Session.keep` 只保留最新快照的 `ref`，旧引用返回 `ErrStaleRef`。动作结果带新快照，达到 `SnapshotLimit` 后通过 `find` 或子树继续查看。
+- `askReason` 检查 `consequential`、POST 表单、密码或银行卡字段、付款页及按钮文字。可能更改数据的操作先经 `pluginWaits` 确认，`plugin_confirmations` 填 `site` 且 `plugin_id` 为空。对话内的站点授权记入 `browser_site_grants`，无人值守时拒绝需要确认的操作。
+- 禁止输入密码（`ErrPassword`）、上传和下载。每次操作记录 `browser_actions`，不记录输入文本。
+
 ## 0. 结论先行
 
 - **要解决的事**：

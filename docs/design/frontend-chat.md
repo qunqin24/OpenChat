@@ -1,8 +1,6 @@
-# 前端：聊天页与数据约定
+# 聊天页与数据约定
 
-聊天页（一个页面、一个实例）、首条消息流程、流式显现、转录分页与交接、发送与 outbox、已结束的 run、事件流、会话失效、压缩上下文的前端，以及通用的前端约定。规则摘要见 [AGENTS.md](../../AGENTS.md)；下文为完整设计说明。通用的前端约定（目录、构建、两套设计系统）见 [../conventions.md](../conventions.md)。
-
-> 文中「后端约定」「前端约定」「内容审核」等指 AGENTS.md 的章节，细节按主题分在本目录各文件，索引见 [README.md](README.md)。
+本页说明聊天路由、会话、发送、分页、流式同步与渲染实现。只改用户界面时请直接按[前台 UI/UX 设计规范](frontend-ui-ux.md)执行。
 
 ## 数据、路由与会话
 
@@ -19,10 +17,12 @@
 ## 改写与重新生成的显示、转录分页与交接
 
 - 没有版本翻页器。改写和重新生成从点击起就把要删的行藏起来（store 的 `replacing`：`{from}` 是被改的提问及其后，`{after}` 是最后一条提问之后；`buildTurns` 用它），服务端接受后用 `truncateTranscript` 把这些行从缓存里去掉，再让 `replacing` 结束；run 的输入已在列表里（重新生成）时 `buildTurns` 也会藏掉它后面不属于这个 run 的行。
+- Web 和 App 共用 `finishRedo`。事件流已确认结束的 run，其迟到的 POST 响应直接忽略，保留后续操作的 `outbox` 和 `replacing`。每轮消息刷新、回退和重试共用同一个标记。被新一轮取代或中止后，旧请求不能写缓存、启动回退或交接实时回答。回退查询确实写入数据后才算成功。
 - 对话记录从尾部分页：`GET .../messages` 首页是最新的一页（页内仍是旧→新），`before` 取更早的页；`hooks/use-messages.ts` 是 `useInfiniteQuery`（`pages[0]` 最新），`ChatView` 只渲染最后 20 个 turn，滚到顶部再多画 20 个，画到已加载的最旧处才请求更早一页。run 结束只用 `refreshNewestMessages` 重取最新一页并拼接（交接逻辑在 `chat-core/src/hand-over.ts`，有测试：只有刷新**确认成功**——`refreshConfirmed`，兜底的 `refetchQueries` 也要 `throwOnError`——之后才 `settle` 本地的 live 副本；失败时答案留在屏幕上，隔几秒重试，之后任何一次成功的刷新、重连后的 snapshot 都会放手；断线时对话空闲、重连的 snapshot 也没有 run，同样重取最新一页，因为断线期间别处跑完的回复不会再推过来），不要对该键 `invalidateQueries`（会按游标重下所有已展开的页）。
 
 ## 发送、outbox 与已结束的 run
 
+- 网页和 App 共用 `chat-core/src/conversation-follow.ts` 的 `followConversation`，各端只传连接方式和对话消失后的处理。发送前后的缓存操作放在 `chat-core/src/send.ts`。
 - 发送：`outbox` 里的气泡由 `useSendMessage` 的 hook 级 `onError` 撤掉（调用级的 `mutate(…, { onError })` 在组件卸载后不执行，发完立刻切对话就会留下永远等回复的气泡）；新对话的第一条消息也一样：它用 `sendMessage.mutateAsync({ conversationId: 刚建的 id, … })` 发出，id 由调用传入（`useSendMessage` 的 `variables.conversationId`），hook 级的 `onSuccess`/`onError` 照样用它。运行中（`working`、`outbox`、`live` 在跑）不能再发：输入框的回车、`handleSend` 都挡掉。
 - 发送的响应可能晚于事件流：SSE 上 `run_started → run_finished → 重取消息 → settle` 全走完，那个 POST 的响应才回来，它（以及重连时拍得更早的 snapshot）仍写着 `running`。store 的 `finished`（有界，最近 `FINISHED_RUNS_KEPT` 个 run id，`rememberFinished`）记住已结束的 run：`run_finished` 批次、非 running 的 snapshot、`settle` 都会登记；`startRun`（发送、重新生成、改写、回答 ask_user 都走它）、`applySnapshot`、`applyBatch` 里的 `run_started` 遇到登记过的 run 一律不写回 `live`（`startRun` 仍清掉 `outbox`/`replacing`）。run 只前进不后退；新增任何由响应或旧快照驱动、会写 `live` 的路径都要过这道检查。`resetChatStore` 一并清空。
 - 附件只在发送响应里有：`run_started` 事件里的那份提问不带附件（链接按读者签名，所有订阅者共用的事件给不了）。两种先后都要保住响应那份的附件：响应先到，`applyBatch` 处理 `run_started` 时保留已有的附件；事件先到，`startRun` 用 `withSentInput`（`chat-core/src/run-state.ts`）把响应的附件放到已有的提问上。少了后一种，图片在发出后消失、直到回答结束重取消息才出现（v1.1.6 及之前）。其他标签页只收到事件，回答期间看不到图，结束后重取即正常。
@@ -36,17 +36,18 @@
 
 ## 流式文字的显现与滚动
 
+- [服务端推送和快照](conversations.md#流式推送)按 `(version, step)` 去重。网页和 App 共用淡入曲线。App 用 `FadingText` 和 `ArrivalFade.tsx`，按 `onTextLayout` 返回的行覆盖浮层。两端都要在淡入后回收浮层，禁止保留逐字或逐词元素、动画。
 - 流式文字的显现（`components/chat/arrival-fade.ts` 的 `useArrivalFade`，`MarkdownText.tsx` 的 `Markdown` 用它）：文字一到就排版，同一次渲染新增的字算一批，**按此前的出字速度从上到下扫入**：服务端每 50ms 推一次增量（`PublishInterval`，见[对话与转录](conversations.md)的「流式回复的推送」），出字速度（字/毫秒）用指数移动平均估计（`rate`，只用相隔 16~250ms 的批来量，`RATE_WINDOW_MS`；停顿后到的那批、挨得很近的几批不算），一批的扫入时长是它的字数除以这个速度，正常时约等于一个批间隔；一批切成约每帧一段（`STEP_MS` 16ms），接在上一批扫完之后（`due`），但最晚在到达后 `MAX_CATCH_UP_MS`（2.5 秒）扫完。于是文字以它到来的速度流出、只落后约一个批间隔；上游中途停顿几秒后把剩下的一次发来（2026-11 线上 GPT-6.1 Terra 停了 9.4 秒），这一大段也按停顿前的速度流出、至多 2.5 秒，挨得近的几批接成一段，而不是一下子冒出一屏让人以为页面卡了。Sonnet 5.5、Opus 5.5 在工具结果之后几乎每次都这样，是 Anthropic 那边的问题（见 [pitfalls.md](../pitfalls.md) 的「模型服务商」）。回答停住超过 2 秒（`STILL_WRITING_MS`）、最后一个零件是正文、别处没有在工作的提示时，回答下方显示「仍在生成…」（`mayStallWriting` + `useStillWriting`，复用 `ThinkingLine`）。每段到点后 0.2 秒淡入（`ARRIVAL_FADE_MS`，ease-in-out；分段、扫入、浮层怎么淡，在 `chat-core/src/arrival.ts`，App 也用，见 [mobile.md](../mobile.md)）。这样定下来的经过（2026-11，突发的处理在之后又改过，见上）：原先「一到就显示，不控节奏」，整批 0.6 秒一起淡入，而服务端每 150ms 才发一次，几千字每秒的模型每批好几行，看起来是停一下、冒出一大段；试过按到达速度把突发摊到至多 1 秒（参考 lobehub/streamdown），突发时一大段慢慢爬出来、下面是成片空白，更怪；又试过每批固定 100ms，批与批之间仍有顿挫。调研开源实现（Cherry Studio、assistant-ui、smooth-stream-text、Streamdown、LibreChat，以及 Cerebras 给高速模型的前端建议）后，改成服务端 50ms 一推、每批匀速扫过一个间隔、100~250ms 量级的短淡入——0.6 秒的淡入让三四批同时半透明，发糊。实现不碰 React 渲染出的文字：`.n-markdown` 里和 `.markdown-body` 并列一个 `.n-arrival` 层，每次渲染后按 `.markdown-body` 的 `textContent` 长度认出新增的字（Markdown 变长时前面的字位置不变，新字就是最后那些），只从末尾往回走到最早一批的起点，对每段每个文本节点取 `Range.getClientRects()`，每行盖一块该文本所在表面颜色（`surfaceOf`，代码块、表格各用自己的底色）的浮层，到点前不透明（文字已排好但看不见），rAF 在到点后把透明度从 1 降到 0：在纯色表面上这就等于文字自己淡入。元素数只取决于还没出完和正在淡入的段有几行（至多约 2.7 秒内的），和回答多长无关。只有 `text` 变了的那次渲染才算一批：图表、公式在源码之后才画出来、代码高亮这些也会让 `textContent` 变长，悄悄算进已显示的长度，不淡入；图表和公式里的字也从不盖浮层（v1.3.1 把滑动时才画完的图表整张当成一批，几百个标签逐个量位置、中间穿插写入，每次都触发整页样式重算，页面卡了好几秒）。浮层是先把所有位置量完再统一写入；一批超过 4000 字（`MAX_BATCH_CHARS`，中转站一次推来整段、打开已写完的回答）直接显示。挂载时已有的文字直接显示，`fresh`（读者看着开始的零件，`LiveRun.fresh`/`freshFrom` 记下）则首批也淡入；文字变短（被替换）、标签页隐藏、`prefers-reduced-motion` 时不淡入。v1.1.0 之后到这次改动之前，网页用 `useReveal` 显示已收到文字的前缀、逐帧多显示一点（节奏是当时的 `reveal.ts`，App 起初也照搬，后来同样换成整批淡入，`reveal.ts` 已删），末尾盖一段 2.5em 的渐变遮罩（`placeTail`）；对比了 flowtoken、lobehub/streamdown（逐字 180ms 淡入、强制控节奏）、smooth-stream-text（逐词模糊、带节奏）后改成现在这样，lobe 的 `<Streamdown>` 关不掉节奏，做不出整批淡入，所以没换渲染器。**不要建淡完不回收的逐字/逐词元素**：v1.1.0 用 Streamdown 的 `animated` 给每个字包一个带淡入动画的 span、淡完也不回收，长思维链展开时有上万个节点和动画，主线程占用随时间涨到一个核的 90%，线上弱电脑直接卡死；它按空格分词时中文整段是一个 span，同一句里新到的字根本不淡入。flowtoken 本身也是每批一个 span、永不回收，同样会越写越多。回复的零件在「流式 partial → 存好的回复 → 交给消息列表」之间是**同一个元素**（`AssistantTurn` 里按位置起 key：第几个回复 `r<n>`、第几个零件，不按消息 id），最后一批才能淡完、不会重新挂载——别改回去。思维链折叠时内容不渲染（Radix Collapsible）。性能回归用无头 Chromium 测（`Performance.getMetrics` 的 `TaskDuration`），浏览器面板在后台时 rAF 被节流，测不准。
 - 脚本触发的滚动（`scrollTo`/`scrollBy` 的 `behavior`）用 `lib/motion.ts` 的 `smoothScrollBehavior()`，CSS 的 reduced-motion 管不到它。工具结果里来的链接（`ToolActivity`）只允许 `isHttpUrl`（`chat-core/src/urls.ts`）通过，和 GenUI 的链接一样。
 
-## 表格与后台
+## 模型选择与显示
 
-- 表格是服务端分页/筛选；`getRowId` 用记录 id；列译名同时放进 `meta.title`。
-- 游标分页的表格（使用日志）用 `DataTableCursorPagination`：游标只会往前，往回就是回到走过的游标，所以组件里留着已访问的游标栈，换筛选或每页行数就清空重来。
-- 管理后台的进度条挂在根（`AdminProgress`），只在目标路径在 `/admin` 下时才渲染——admin 布局在第一次从聊天进入时还没挂载，挂在布局里就晚了；聊天侧用自己就地的加载提示，不要给它加条。
+- 模型选项达到容量上限（`atCapacity`）时仍显示，但要禁用。新增选择入口要保留这项检查。
+- 回答头部通过 `useModelMarks` 取模型名称和图标（网页 `hooks/use-chat-models.ts`，App `hooks/models.ts`）。已删除或停用的模型可能不在 `/models` 中，hook 会经 `GET /models/marks` 从目录补齐。
 
 ## 侧边栏、删除对话与事件
 
+- 搜索键 `queryKeys.conversations.search(term)` 独立于 `list`。记忆和摘要查询不写入本地持久缓存。
 - 侧边栏标记正在回答的对话靠 `GET /conversations/running`（`useRunningConversations`）：有在跑的才每 3 秒轮询，`run_started` 时由事件流让它失效；某个 id 消失时刷新列表（标题、顺序可能变了）。当前打开的对话不标，它自己的页面已经在显示。
 - 置顶对话：`conversations.pinned_at`（NULL 为未置顶），`PATCH /conversations/{id}` 的 `pinned` 置顶或取消，不动 `updated_at`（置顶不算活动），临时聊天不能置顶（400 `temporary_not_pinnable`）。侧栏最上面的「置顶」分组来自单独的 `GET /conversations?pinned=true`（最新置顶在前，一页最多 200，不分页，因为置顶的可能很旧），其余对话照旧按时间分组、去掉已置顶的；列表本身仍包含置顶对话。前端键 `queryKeys.conversations.pinned()` 放在 `list()` 下面，凡是刷新列表的地方都会一起刷新、一起持久化；置顶/取消时先改本地缓存再刷新，行在菜单关上时就挪过去。菜单项在侧栏行的「…」里（`SidebarConversation`）。
 - 删除对话：服务端在删除提交后往该对话的事件流发 `conversation_deleted`（nil run id、version 0；全部删除时每个对话各一条），正在看它的页面（任何标签页、任何设备）收到就停止跟随并回到首页。同一浏览器的其他标签页靠 `lib/conversation-sync.ts` 的 BroadcastChannel（`announceDeleted` / `followDeletions`）立刻从侧栏和搜索里去掉它。新增删除对话的路径要两样都做。
@@ -56,11 +57,8 @@
 
 - 压缩上下文：摘要在查询 `queryKeys.conversations.compaction(id)`（`hooks/use-compaction.ts`，不落本地缓存），由事件流维护：`compaction_finished`（带摘要）、`compaction_changed` 直接写进缓存，`transcript_changed` 和 run 结束时重新读。原消息**照常全部显示**，`buildTurns(…, summary)` 只在摘要终点那条消息之后标一个 `after`（整个回复的末尾）或回复内部的 `inside`（run 还在继续、或终点在一轮工具的中间时，分隔线在那条回复的零件之间，不拆回复），`CompactionDivider` 画成细线「以上内容已压缩为摘要」，点开是用聊天同一个 `Markdown` 渲染的摘要和「撤销压缩」（run 在跑时不给）。运行中压缩的状态行是 `CompactingLine`（`ThinkingOrb` + 「正在压缩上下文…」），取代「正在思考…」。上下文圆环（`ContextMeter`）点开只有数字和备注，没有按钮——压缩只有 run 自己会做，用户不能手动压；圆环读的是上一次请求的用量，run 压完后服务端给的是估算（`estimated`），到下一次请求才报真数。因上下文过长失败的回答（服务端已经强制压缩并重试过一次，见 conversations.md），错误提示不带按钮，只说压缩过也装不下，建议新开对话或换窗口更大的模型。`hooks/use-compaction.ts` 只剩读取（`useCompaction`）和撤销（`useUndoCompaction`）。所有字符串走 `t()`。
 
-## 表单、i18n、动效与设置对话框
+## 通知与个人设置对话框
 
-- 后台表单用 react-hook-form + zod，schema 建在组件内部（文案要翻译）；用 `useWatch` 而不是 `form.watch()`。登录注册页是手写校验。
-- 所有面向用户的字符串都走 `t()`（`zh`、`en`，键有类型约束）；服务端 `message` 不直接渲染。
-- 动效：全局遵守 `prefers-reduced-motion`，加载指示器标 `data-motion="essential"`，用透明度脉动代替位移。
 - 通知（sonner，`components/Toaster.tsx`）在所有弹窗之上（z-index 999999999），但 Radix 模态框会把 `<body>` 设成 `pointer-events: none`、并在外部按下时关闭：`toast.css` 给 toast 恢复 `pointer-events`，`lib/toast-layer.ts` 在捕获阶段取消发自 toast 的 `dismissableLayer.*Outside` 事件，点通知里的按钮不会关掉下面的弹窗。
 - 设置对话框（通用/个性化/账户/数据）是 `?settings=<tab>` 搜索参数（`lib/settings.ts`），挂在 `_authed` 布局上，渲染进 `.chat-ui` 里；样式照搬 Open WebUI 经典设置弹窗，在 `styles/settings.css`。记忆列表是它里面的第二层弹窗（`MemoryManager`），新增和编辑一条记忆都在第三层弹窗里（`MemoryEditor`，照 Open WebUI 的 Add/Edit Memory：多行文本框、字数、取消/保存，⌘/Ctrl+Enter 保存，Escape 只关最上层）；其中「最近由模型更改」默认折起，点标题展开（每条最多两行）。回复里的记忆提示（`MemoryChip`）只占一行，放不下时省略号截断，点文字展开全文、再点收起；一条记忆服务端上限 200 字（`memory.MaxContent`），手机上会有好几行。记忆相关查询键在 `queryKeys.memory`，不写入本地缓存（`query-persist` 只存白名单），临时对话的转录同样不落本地缓存。
 

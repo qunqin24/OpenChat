@@ -16,7 +16,7 @@
 
 这样它直接用上我们已有的全部机器，不另写一个执行器：可恢复的 run（进程重启后照常续跑）、检查点与流式、工具执行、挑渠道与换渠道、容量检查与用量记账、取消、事件流、转录存储。OpenCode 也是这么做的（子会话带 `parentID`）。
 
-代价是所有「列出对话」的地方都要排除子对话：侧栏、搜索、库、导出、标题生成、记忆快照、`max_concurrent_runs` 计数、清理。查询里统一加 `kind = 'chat'`（新增「查全体对话」的查询要想到它，写进 AGENTS.md）。
+代价是所有「列出对话」的地方都要排除子对话：侧栏、搜索、库、导出、标题生成、记忆快照、`max_concurrent_runs` 计数、清理。查询里统一加 `kind = 'chat'`，新增查询也要保留这个条件。子对话不开放接收用户文字的接口，用户输入经主对话审核后由主 Agent 转达。
 
 子对话的特点：
 
@@ -144,7 +144,7 @@
 3. 报告与送达：结束时写标记、请求边界取出、空闲时起 run、`AfterRun` 再查、清扫；删除路径的级联取消。
 4. 后台模式、`subagent_message`（插入与续接）、`subagent_stop`、状态说明（`TurnNote`）、「转到后台」。
 5. 前端：子 Agent 头像、回复里的启动行与送达行、输入框上方的摘要、侧边「子智能体」面板（列表 + 只读过程）；`buildTurns` 认得报告行。
-6. 后台设置页；设计文档转正，AGENTS.md 加规则（`kind = 'chat'`、删除路径取消子 run、报告行不是用户的提问）。
+6. 后台设置页和实现约束见下节。
 7. 用 Claude Haiku 5.5 在你的渠道上做真实测试：并行前台、后台送达（空闲和运行中两种时机）、经主 Agent 中途纠偏、停止与继续、重启恢复。
 
 ## 12. 实现
@@ -160,10 +160,12 @@
 
 ### 执行（`api/subagents.go`、`agent/runner.go`）
 
+- 新增 run 结束路径要触发 `AfterRun`，以便及时送达报告。`messages.origin = 'subagent'` 的行属于回答。查最后一条提问、改写、搜索、导出和生成标题时过滤 `origin` 非空的行。`DeleteAnswerTo` 删除送达行后，报告通过 `ON DELETE SET NULL` 回到待送达状态。
+- 物理删除和软删除分别按[转录改写](conversations.md#线性转录改写与重新生成)和[取消 run](conversations.md#删除对话会取消-run)处理。
 - 子 Agent 的 run 就是普通 run。runner 在载入 run 时读对话的 `kind`，子对话的 run 的 `agent.Scope.Parent` 指向主对话；工具来源、系统提示词、文档工具据此切换：只有 `web_search`、`web_fetch`（照发起 run 的联网开关）、只读的 `document`（读主对话的文档），系统提示词是 `subagentPrompt`，没有个人记忆、自定义指令、界面组件。用量 kind `subagent`，`conversation_id` 记主对话、`run_id` 记子 run。
 - 建子 run 不走 `createRun`（不占用户的 `max_concurrent_runs`），而是 `admitSubagent`：在同一事务里 `LockSubagentSlots`（按用户的 advisory lock）后数「本对话 / 本用户在跑的子 run」，再数本 run 已派出的个数（排队的也算派出）。超了：后台回滚并返回错误让主 Agent 等一份报告再派；前台**排队**（见下）。
-- 排队（`startQueued`、`waitForSlot`）：前台派出时子对话和任务行照常写入，只是没有 run，状态就是 `queued`（列表、面板、摘要、主 Agent 的状态说明里都看得到）。之后每 2 秒（或用户操作时经子对话的 hub 唤醒）在子对话锁下再试一次 `startQueued`：同一对话里比它早派出的、还在排队的先走（按 `(created_at, id)`），再过 `admitSubagent`，拿到名额就建第一次 run，同一个子智能体、同一行。等待没有开始就结束时删掉这个子对话（它什么都没做过）：主 run 被停、对话被删（同样是主 run 被取消）、用户在面板上点「取消」（`StopSubagent` 标 `stopped_by_user`，等待中的调用看到后让出位置，工具结果告诉主 Agent 是用户取消的）。进程重启时排队的调用重放后接着等；主 run 已经结束、没人再等的排队子对话由清扫删掉（`DeleteOrphanedQueuedSubagents`，不含转到后台的）。排队中的也能「转到后台」：回复行的按钮把在跑的和排队的一起转，等待中的调用看到开关后先试一次，能开始就在后台开始，否则以「排队中、转到了后台」返回，回复随即结束；之后由 `startBackgroundQueue` 在名额空出时启动（每个子 run 结束时按用户、清扫时对所有人，顺序和上限仍由 `startQueued` 管），报告走普通的后台送达。用户在面板上取消一个后台排队的，直接删掉它。
-- `agent.Subagents`（`Runner.SetSubagents`）是 runner 这边的两个钩子：`Take` 在每次请求模型之前、在 run 自己的 commit 里写入待送达的内容（主对话：在 `LockConversation` 下认领报告，写成一行 `origin = 'subagent'`、`run_id` = 这个 run；子对话：取走 inbox 写成 `origin = 'agent'` 的行）；先用 `Waiting` 做不进事务的廉价检查。`Ended` 在结束子 run 的同一个事务里写报告：完成取最后一条回答，失败/被停取它写过的所有文字，什么都没写就说明原因。
+- 排队（`startQueued`、`waitForSlot`）：前台派出时子对话和任务行照常写入，只是没有 run，状态就是 `queued`（列表、面板、摘要、主 Agent 的状态说明里都看得到）。之后每 2 秒（或用户操作时经子对话的 hub 唤醒）在子对话锁下再试一次 `startQueued`：同一对话里比它早派出的、还在排队的先走（按 `(created_at, id)`），再过 `admitSubagent`，拿到名额就建第一次 run，同一个子智能体、同一行。等待结束但还没启动时用 `DeleteQueuedSubagent` 删除子对话：主 run 被停、对话被删（同样是主 run 被取消）、用户在面板上点「取消」（`StopSubagent` 标 `stopped_by_user`，等待中的调用看到后让出位置，工具结果告诉主 Agent 是用户取消的）。进程重启时排队的调用重放后接着等；主 run 已经结束、没人再等的排队子对话由清扫删掉（`DeleteOrphanedQueuedSubagents`，不含转到后台的）。排队中的也能「转到后台」：回复行的按钮把在跑的和排队的一起转，等待中的调用看到开关后先试一次，能开始就在后台开始，否则以「排队中、转到了后台」返回，回复随即结束；之后由 `startBackgroundQueue` 在名额空出时启动（每个子 run 结束时按用户、清扫时对所有人，顺序和上限仍由 `startQueued` 管），报告走普通的后台送达。用户在面板上取消一个后台排队的，直接删掉它。
+- `agent.Subagents`（`Runner.SetSubagents`）是 runner 这边的两个钩子：`Take` 在每次请求模型之前、在 run 自己的 commit 里写入待送达的内容（主对话：在 `LockConversation` 下认领报告，写成一行 `origin = 'subagent'`、`run_id` = 这个 run；子对话：取走 inbox 写成 `origin = 'agent'` 的行）；先用 `Waiting` 做不进事务的廉价检查。`agent.Subagents.Ended` 在结束子 run 的同一个事务里写报告：完成取最后一条回答，失败/被停取它写过的所有文字，什么都没写就说明原因。
 - 空闲送达 `deliverReports`：`lockLive` → `requireIdle` → `requireRevised` → 认领报告写成一行 → `createRun`（受用户并发上限）→ `startRun`。最新的 run 是 `awaiting_input`（等用户回答 `ask_user`）时不送，由回答起的 run 在请求边界取。`Server.AfterRun`（runner 的结束钩子）对主对话的 run 先起标题再试送达；对子 run 发 `subagents_changed`、处理 inbox、再试送达主对话。`StartSubagentSweep` 每分钟兜底：空闲主对话的待送达报告、没有 run 在读的 inbox。
 - 前台：`subagent` 工具订阅子对话的 hub 并每 2 秒查一次，子 run 结束后 `TakeReportForTool` 取走报告作为结果；`background` 被置为真（「转到后台」，`POST .../subagents/{id}/background`）就立即以说明返回。工具是可重放的（`Replayable`）：进程重启后同一个调用凭 `launch_call_id` 找到已派出的子智能体，接着等，不会再派一个、也不会丢报告。主 run 被用户停止时它等着的前台子 Agent 一起停（进程关闭除外）。
 - `subagent_message`：在子对话锁下进 inbox；没有 run 在跑就立即以 inbox 起续接 run（并转为后台）。被用户停掉的不接受。`subagent_stop`：记 `cancel_requested` 后 `runner.Cancel`，报告照写。
