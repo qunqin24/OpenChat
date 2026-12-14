@@ -7,10 +7,12 @@ import { useTranslation } from 'react-i18next'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 
 import { answersOf, ASK_USER, parseQuestions } from '@openchat/chat-core/ask-user'
+import { BROWSER_TOOL, browserProgressOf } from '@openchat/chat-core/browser-tool'
 import { splitSegments } from '@openchat/chat-core/genui/segments'
 import { DOCUMENT_TOOL, documentChangeOf, documentOpOf } from '@openchat/chat-core/document-tool'
 import { MEMORY_TOOL, memoryChangeOf } from '@openchat/chat-core/memory-tool'
 import type { Refusal } from '@openchat/chat-core/moderation-refusal'
+import { isPluginTool, pluginProgressOf, waitingCalls } from '@openchat/chat-core/plugin-code'
 import { launchesOf, SUBAGENT_TOOL } from '@openchat/chat-core/subagents'
 import { TASK_TOOL, taskChangeOf } from '@openchat/chat-core/task-tool'
 import { describeSchedule } from '@openchat/chat-core/tasks'
@@ -22,9 +24,11 @@ import { turnText, type AssistantTurn } from '@openchat/chat-core/transcript'
 import { useStillWriting } from '@/hooks/still-writing'
 import { useColors } from '@/theme'
 import { ActivityLine } from './Activity'
+import { BrowserConfirmCard } from './BrowserConfirmCard'
 import { DocumentCard } from './DocumentCard'
 import { GenUIBlock } from './genui/GenUIBlock'
 import { Markdown } from './Markdown'
+import { PluginConfirmCard } from './PluginConfirmCard'
 import { LiveText, ThinkingOrb } from './ThinkingOrb'
 import { SubagentLaunchLine } from './SubagentLines'
 
@@ -215,6 +219,40 @@ export function Reply({ turn, model, modelId, onRegenerate, askingCallId, onOpen
                 node: <QuietLine key={key} text={`${t(`tasks.chip.${change.op}`)}${what}`} icon={<AlarmClock size={14} color={colors.text3} />} onPress={() => router.navigate('/tasks')} />,
               }
             }
+          }
+          if (part.name === BROWSER_TOOL) {
+            const result = turn.results[part.id]
+            const progress = live?.progress[part.id]
+            const waiting = !result && running ? browserProgressOf(undefined, progress) : null
+            if (waiting?.status === 'waiting' && waiting.confirmationId && conversationId) {
+              return { key, node: <BrowserConfirmCard key={key} conversationId={conversationId} progress={waiting} /> }
+            }
+            return { key, step: { call: part, result, status: toolStatus(part.id), progress, conversationId } }
+          }
+          if (isPluginTool(part.name)) {
+            const result = turn.results[part.id]
+            const progress = live?.progress[part.id]
+            const pluginProgress = pluginProgressOf(undefined, progress)
+            const waiting = !result && running ? waitingCalls(pluginProgress) : []
+            if (waiting.length > 0 && conversationId) {
+              const plugins = pluginProgress?.plugins ?? []
+              return {
+                key,
+                node: (
+                  <View key={key} style={styles.confirmList}>
+                    {waiting.map((call) => (
+                      <PluginConfirmCard
+                        key={call.confirmationId}
+                        conversationId={conversationId}
+                        call={call}
+                        plugin={plugins.find((p) => p.slug === call.plugin)}
+                      />
+                    ))}
+                  </View>
+                ),
+              }
+            }
+            return { key, step: { call: part, result, status: toolStatus(part.id), progress, conversationId } }
           }
           return { key, step: { call: part, result: turn.results[part.id], status: toolStatus(part.id) } }
         }
@@ -416,4 +454,5 @@ const styles = StyleSheet.create({
   refused: { padding: 14, borderRadius: 16, gap: 4 },
   refusedTitle: { fontSize: 14, fontWeight: '600' },
   refusedText: { fontSize: 14, lineHeight: 21 },
+  confirmList: { gap: 10 },
 })

@@ -66,6 +66,7 @@
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
+    "test": "node --experimental-strip-types --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test src/lib/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "postinstall": "node scripts/vendor-mermaid.mjs"

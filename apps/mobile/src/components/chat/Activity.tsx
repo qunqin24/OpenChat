@@ -1,10 +1,12 @@
-import { AlarmClock, Brain, ChevronDown, ChevronRight, FileSearch, FileText, History, NotebookPen, Search, TriangleAlert, Workflow, Wrench } from 'lucide-react-native'
+import { AlarmClock, AppWindow, Brain, ChevronDown, ChevronRight, FileSearch, FileText, History, NotebookPen, Plug, Search, TriangleAlert, Workflow, Wrench } from 'lucide-react-native'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Image, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
 
+import { BROWSER_TOOL } from '@openchat/chat-core/browser-tool'
 import { CHAT_HISTORY_TOOL } from '@openchat/chat-core/chat-history-tool'
+import { isPluginTool } from '@openchat/chat-core/plugin-code'
 import {
   activityHead,
   activitySegments,
@@ -359,6 +361,8 @@ function stepIcon(name: string, color: string) {
   if (name === CHAT_HISTORY_TOOL) return <History {...props} />
   if (name === 'scheduled_tasks') return <AlarmClock {...props} />
   if (name === 'document') return <NotebookPen {...props} />
+  if (name === BROWSER_TOOL) return <AppWindow {...props} />
+  if (isPluginTool(name)) return <Plug {...props} />
   if (name.startsWith('subagent')) return <Workflow {...props} />
   return <Wrench {...props} />
 }

@@ -7,8 +7,8 @@ export default tseslint.config(
   { ignores: ['android', 'ios', '.expo', 'expo-env.d.ts', 'src/vendor/*.gen.js'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
-  // Build scripts run in Node.
-  { files: ['scripts/**/*.mjs'], languageOptions: { globals: globals.node } },
+  // Build scripts and unit tests run in Node.
+  { files: ['scripts/**/*.mjs', 'src/**/*.test.mjs'], languageOptions: { globals: globals.node } },
   {
     files: ['**/*.{ts,tsx}'],
     plugins: { 'react-hooks': reactHooks },
