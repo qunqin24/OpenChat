@@ -47,11 +47,18 @@ import (
 type SpendReserver struct {
 	g capacityGuard
 
-	// mu is held over the whole of a reservation, the database read included:
-	// the read must see every row written before the holds it adds to were
-	// given back, and give-backs wait for the same lock.
+	// mu guards only the models map lookup; each model has its own lock so a
+	// slow ledger check for model A never blocks reservations or releases for B.
+	mu     sync.Mutex
+	models map[string]*modelHolds
+}
+
+type modelHolds struct {
+	// mu is held over the whole of a reservation for this model, the database
+	// read included: the read must see every row written before the holds it
+	// adds to were given back, and give-backs wait for the same model's lock.
 	mu   sync.Mutex
-	held map[string]map[uint64]hold
+	held map[uint64]hold
 	next uint64
 }
 
@@ -66,7 +73,18 @@ const holdTTL = time.Hour
 
 // NewSpendReserver holds money back against the caps in pool's database.
 func NewSpendReserver(pool *pgxpool.Pool) *SpendReserver {
-	return &SpendReserver{g: newCapacityGuard(sqlc.New(pool)), held: map[string]map[uint64]hold{}}
+	return &SpendReserver{g: newCapacityGuard(sqlc.New(pool)), models: map[string]*modelHolds{}}
+}
+
+func (r *SpendReserver) bucket(modelID string) *modelHolds {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b := r.models[modelID]
+	if b == nil {
+		b = &modelHolds{held: map[uint64]hold{}}
+		r.models[modelID] = b
+	}
+	return b
 }
 
 var _ usage.Reserver = (*SpendReserver)(nil)
@@ -125,10 +143,11 @@ func (r *SpendReserver) Reserve(ctx context.Context, call usage.Call) (func(), e
 		return nil, err
 	}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	b := r.bucket(call.ModelID)
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	now := r.g.now()
-	others := r.sum(call.ModelID, now)
+	others := b.sum(now)
 	// The cap holds for this requester unless it exempts them; their request is
 	// held either way, because their spend counts against everyone else's.
 	if rule.appliesTo(admin) {
@@ -146,31 +165,26 @@ func (r *SpendReserver) Reserve(ctx context.Context, call usage.Call) (func(), e
 		}
 	}
 
-	r.next++
-	id := r.next
-	if r.held[call.ModelID] == nil {
-		r.held[call.ModelID] = map[uint64]hold{}
-	}
-	r.held[call.ModelID][id] = hold{micros: micros, at: now}
+	b.next++
+	id := b.next
+	b.held[id] = hold{micros: micros, at: now}
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			delete(r.held[call.ModelID], id)
-			if len(r.held[call.ModelID]) == 0 {
-				delete(r.held, call.ModelID)
-			}
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			delete(b.held, id)
 		})
 	}, nil
 }
 
-// sum is what is held for a model, dropping holds past their time.
-func (r *SpendReserver) sum(modelID string, now time.Time) int64 {
+// sum is what is held for this model, dropping holds past their time.
+// Caller holds b.mu.
+func (b *modelHolds) sum(now time.Time) int64 {
 	var total int64
-	for id, h := range r.held[modelID] {
+	for id, h := range b.held {
 		if now.Sub(h.at) > holdTTL {
-			delete(r.held[modelID], id)
+			delete(b.held, id)
 			continue
 		}
 		total += h.micros
@@ -181,8 +195,14 @@ func (r *SpendReserver) sum(modelID string, now time.Time) int64 {
 // Held is what is held for a model in micro-dollars, for tests and the log.
 func (r *SpendReserver) Held(modelID string) int64 {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.sum(modelID, r.g.now())
+	b := r.models[modelID]
+	r.mu.Unlock()
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.sum(r.g.now())
 }
 
 // microsNumeric is a whole number of millionths of a dollar as a numeric.

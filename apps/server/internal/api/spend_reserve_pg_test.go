@@ -177,3 +177,28 @@ func TestAConcurrentRunIsStoppedByTheHeldCost(t *testing.T) {
 		t.Errorf("a run after the first ended: %s (%v)", status, code)
 	}
 }
+
+func TestReservationsForDifferentModelsDoNotBlockEachOther(t *testing.T) {
+	r := &SpendReserver{models: map[string]*modelHolds{}}
+	// Hold model A's per-model lock as if a slow ledger check were running on A.
+	bucketA := r.bucket("model-a")
+	bucketA.mu.Lock()
+	defer bucketA.mu.Unlock()
+
+	bucketB := r.bucket("model-b")
+	bucketB.held[1] = hold{micros: 120_000, at: time.Now()}
+	r.g.now = time.Now
+
+	done := make(chan int64, 1)
+	go func() {
+		done <- r.Held("model-b")
+	}()
+	select {
+	case got := <-done:
+		if got != 120_000 {
+			t.Fatalf("Held(model-b) = %d, want 120000", got)
+		}
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("model-b blocked waiting on model-a's lock")
+	}
+}
