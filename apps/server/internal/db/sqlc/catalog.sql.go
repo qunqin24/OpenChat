@@ -201,7 +201,7 @@ type InsertCatalogProvidersParams struct {
 }
 
 const listChannelsServingModels = `-- name: ListChannelsServingModels :many
-SELECT cm.model_id, c.id, c.name, c.enabled
+SELECT cm.model_id, c.id, c.name, c.enabled, c.type, c.api_format
 FROM channel_models cm
          JOIN channels c ON c.id = cm.channel_id
 WHERE cm.model_id = ANY ($1::text[])
@@ -210,10 +210,12 @@ ORDER BY c.priority DESC, c.created_at
 `
 
 type ListChannelsServingModelsRow struct {
-	ModelID string    `json:"model_id"`
-	ID      uuid.UUID `json:"id"`
-	Name    string    `json:"name"`
-	Enabled bool      `json:"enabled"`
+	ModelID   string      `json:"model_id"`
+	ID        uuid.UUID   `json:"id"`
+	Name      string      `json:"name"`
+	Enabled   bool        `json:"enabled"`
+	Type      ChannelType `json:"type"`
+	ApiFormat string      `json:"api_format"`
 }
 
 // Which configured channels serve each of these models -- asked of the
@@ -238,6 +240,8 @@ func (q *Queries) ListChannelsServingModels(ctx context.Context, modelIds []stri
 			&i.ID,
 			&i.Name,
 			&i.Enabled,
+			&i.Type,
+			&i.ApiFormat,
 		); err != nil {
 			return nil, err
 		}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/qunqin24/openchat/apps/server/internal/auth"
 	"github.com/qunqin24/openchat/apps/server/internal/config"
+	"github.com/qunqin24/openchat/apps/server/internal/db/dbtest"
 	"github.com/qunqin24/openchat/apps/server/internal/db/sqlc"
 	"github.com/qunqin24/openchat/apps/server/internal/storage"
 )
@@ -36,7 +37,7 @@ type cleanupFixture struct {
 
 func newCleanupFixture(t *testing.T) *cleanupFixture {
 	t.Helper()
-	pool := agentTestPool(t)
+	pool := dbtest.Pool(t, "api_cleanup")
 	local, err := storage.NewLocal(filepath.Join(t.TempDir(), "data"), []byte("test-secret"), "")
 	if err != nil {
 		t.Fatal(err)
@@ -44,6 +45,10 @@ func newCleanupFixture(t *testing.T) *cleanupFixture {
 	t.Cleanup(func() { _ = local.Close() })
 	f := &cleanupFixture{t: t, pool: pool, local: local, user: uuid.New()}
 	f.server = NewServer(&config.Config{}, pool, local, nil)
+	// Cleanup scans all users and the worker consumes all due jobs.
+	// Reset its queue and settings only in this dedicated fixture database.
+	f.exec("DELETE FROM pending_file_deletions")
+	f.exec("DELETE FROM app_settings WHERE key = $1", settingAuditLogRetentionDays)
 	f.exec(`INSERT INTO users (id, email, name) VALUES ($1, $2, 'cleanup')`, f.user, f.user.String()+"@test.invalid")
 	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, f.user) })
 	return f
@@ -142,6 +147,7 @@ func TestCleanupTemporaryChatsTakeTheirFilesWithThem(t *testing.T) {
 
 	f.server.CleanupNow(context.Background())
 
+	f.server.DrainFileDeletions(context.Background())
 	if f.conversationExists(oldChat) || f.rowExists(oldFile) || f.fileExists(oldFile) {
 		t.Error("an expired temporary chat left its conversation, attachment row or file behind")
 	}
@@ -162,6 +168,7 @@ func TestCleanupPurgesDeletedConversationsAfterRetention(t *testing.T) {
 
 	f.server.CleanupNow(context.Background())
 
+	f.server.DrainFileDeletions(context.Background())
 	if f.conversationExists(past) || f.rowExists(pastFile) || f.fileExists(pastFile) {
 		t.Error("a conversation deleted past the retention was kept")
 	}
@@ -224,6 +231,7 @@ func TestCleanupRemovesUnclaimedUploads(t *testing.T) {
 
 	f.server.CleanupNow(context.Background())
 
+	f.server.DrainFileDeletions(context.Background())
 	if f.rowExists(stale) || f.fileExists(stale) {
 		t.Error("a stale unclaimed upload was kept")
 	}
@@ -292,8 +300,7 @@ func TestCleanupSweepsOrphanedFilesButNeverLiveOnes(t *testing.T) {
 	}
 }
 
-// The files are best-effort: one that cannot be removed must not stop the rest,
-// or the rows, from going.
+// A failed object must not stop the rest or disappear from the queue.
 func TestCleanupSurvivesAFileThatWillNotGo(t *testing.T) {
 	f := newCleanupFixture(t)
 	first, firstFile := f.conversation(true, 3*temporaryLifetime, 0)
@@ -310,11 +317,20 @@ func TestCleanupSurvivesAFileThatWillNotGo(t *testing.T) {
 
 	f.server.CleanupNow(context.Background())
 
+	f.server.DrainFileDeletions(context.Background())
 	if f.conversationExists(first) || f.conversationExists(second) || f.rowExists(firstFile) || f.rowExists(secondFile) {
 		t.Error("rows were not deleted")
 	}
 	if f.fileExists(secondFile) {
 		t.Error("the file after the failing one was not removed")
+	}
+	// Simulate a prolonged outage, beyond the former 20-attempt cutoff.
+	f.exec("UPDATE pending_file_deletions SET attempts = 20, next_attempt_at = now() WHERE storage_key = $1", firstFile)
+	f.server.DrainFileDeletions(context.Background())
+	var retry bool
+	if err := f.pool.QueryRow(context.Background(), `SELECT attempts=21 AND last_error IS NOT NULL AND next_attempt_at > now()
+		FROM pending_file_deletions WHERE storage_key=$1`, firstFile).Scan(&retry); err != nil || !retry {
+		t.Fatalf("expected a retained job with backoff: retry=%t err=%v", retry, err)
 	}
 }
 
@@ -325,7 +341,7 @@ func TestCleanupPeriodsAreSettings(t *testing.T) {
 	ctx := context.Background()
 	clear := func() {
 		_, _ = f.pool.Exec(context.Background(), `DELETE FROM app_settings WHERE key = ANY($1)`,
-			[]string{settingDeletedRetentionDays, settingUnsentUploadHours, settingOrphanFileHours})
+			[]string{settingDeletedRetentionDays, settingUnsentUploadHours, settingOrphanFileHours, settingAuditLogRetentionDays})
 	}
 	clear()
 	t.Cleanup(clear)
@@ -348,10 +364,24 @@ func TestCleanupPeriodsAreSettings(t *testing.T) {
 		return rec.Code, out
 	}
 
-	if code, got := call(""); code != http.StatusOK || got.DeletedRetentionDays != 30 || got.UnsentUploadHours != 24 || got.OrphanFileHours != 24 {
+	if code, got := call(""); code != http.StatusOK || got.DeletedRetentionDays != 30 || got.UnsentUploadHours != 24 || got.OrphanFileHours != 24 || got.AuditLogRetentionDays != 0 {
 		t.Fatalf("defaults: %d %+v", code, got)
 	}
-	// One out of range: none of the three is saved.
+	for _, days := range []int{-1, 3651} {
+		if code, _ := call(fmt.Sprintf(`{"auditLogRetentionDays":%d,"deletedRetentionDays":7}`, days)); code != http.StatusBadRequest {
+			t.Fatalf("invalid audit retention %d accepted: %d", days, code)
+		}
+	}
+	if code, got := call(`{"auditLogRetentionDays":90}`); code != http.StatusOK || got.AuditLogRetentionDays != 90 || got.DeletedRetentionDays != 30 {
+		t.Fatalf("enable audit retention: %d %+v", code, got)
+	}
+	if code, got := call(`{"orphanFileHours":24}`); code != http.StatusOK || got.AuditLogRetentionDays != 90 {
+		t.Fatalf("unrelated edit changed audit retention: %d %+v", code, got)
+	}
+	if code, got := call(`{"auditLogRetentionDays":0}`); code != http.StatusOK || got.AuditLogRetentionDays != 0 {
+		t.Fatalf("disable audit retention: %d %+v", code, got)
+	}
+	// One out of range: none of the periods is saved.
 	if code, _ := call(`{"deletedRetentionDays":7,"unsentUploadHours":0,"orphanFileHours":48}`); code != http.StatusBadRequest {
 		t.Fatalf("out of range accepted: %d", code)
 	}
@@ -368,10 +398,185 @@ func TestCleanupPeriodsAreSettings(t *testing.T) {
 	past, pastFile := f.conversation(false, 10*24*time.Hour, 3*24*time.Hour)
 	recent, _ := f.conversation(false, 10*24*time.Hour, 24*time.Hour)
 	f.server.CleanupNow(ctx)
+	f.server.DrainFileDeletions(ctx)
 	if f.conversationExists(past) || f.fileExists(pastFile) {
 		t.Fatal("a conversation past the configured retention was kept")
 	}
 	if !f.conversationExists(recent) {
 		t.Fatal("a conversation within the configured retention was purged")
+	}
+}
+
+func TestCleanupPurgesGrowingTables(t *testing.T) {
+	f := newCleanupFixture(t)
+	ctx := context.Background()
+
+	convID, _ := f.conversation(false, 2*time.Hour, 0)
+	var runID uuid.UUID
+	if err := f.pool.QueryRow(ctx, `SELECT id FROM runs WHERE conversation_id = $1`, convID).Scan(&runID); err != nil {
+		t.Fatal(err)
+	}
+	// Mark a second running run so a pending confirmation on a live run is not expired.
+	var msgID uuid.UUID
+	if err := f.pool.QueryRow(ctx, `SELECT id FROM messages WHERE conversation_id = $1 LIMIT 1`, convID).Scan(&msgID); err != nil {
+		t.Fatal(err)
+	}
+	var liveRunID uuid.UUID
+	if err := f.pool.QueryRow(ctx, `INSERT INTO runs (conversation_id, user_id, input_message_id, model_id, status)
+		VALUES ($1, $2, $3, 'm', 'running') RETURNING id`, convID, f.user, msgID).Scan(&liveRunID); err != nil {
+		t.Fatal(err)
+	}
+
+	oldConf, recentConf, pendingConf := uuid.New(), uuid.New(), uuid.New()
+	f.exec(`INSERT INTO plugin_confirmations (id, run_id, conversation_id, user_id, call_id, seq, site, tool, arguments, status, created_at)
+		VALUES ($1, $2, $3, $4, 'c1', 1, 'example.com', 'click', '{}', 'allowed', $5)`,
+		oldConf, runID, convID, f.user, time.Now().Add(-10*24*time.Hour))
+	f.exec(`INSERT INTO plugin_confirmations (id, run_id, conversation_id, user_id, call_id, seq, site, tool, arguments, status, created_at)
+		VALUES ($1, $2, $3, $4, 'c2', 1, 'example.com', 'click', '{}', 'allowed', $5)`,
+		recentConf, runID, convID, f.user, time.Now().Add(-2*24*time.Hour))
+	f.exec(`INSERT INTO plugin_confirmations (id, run_id, conversation_id, user_id, call_id, seq, site, tool, arguments, status, created_at)
+		VALUES ($1, $2, $3, $4, 'c3', 1, 'example.com', 'click', '{}', 'pending', $5)`,
+		pendingConf, liveRunID, convID, f.user, time.Now().Add(-10*24*time.Hour))
+
+	var oldCallID, recentCallID int64
+	if err := f.pool.QueryRow(ctx, `INSERT INTO plugin_calls (user_id, conversation_id, plugin_slug, tool, ok, created_at)
+		VALUES ($1, $2, 'p', 't', true, $3) RETURNING id`, f.user, convID, time.Now().Add(-100*24*time.Hour)).Scan(&oldCallID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pool.QueryRow(ctx, `INSERT INTO plugin_calls (user_id, conversation_id, plugin_slug, tool, ok, created_at)
+		VALUES ($1, $2, 'p', 't', true, $3) RETURNING id`, f.user, convID, time.Now().Add(-10*24*time.Hour)).Scan(&recentCallID); err != nil {
+		t.Fatal(err)
+	}
+
+	var oldActionID, recentActionID int64
+	if err := f.pool.QueryRow(ctx, `INSERT INTO browser_actions (user_id, conversation_id, site, action, outcome, created_at)
+		VALUES ($1, $2, 'example.com', 'click', 'ok', $3) RETURNING id`, f.user, convID, time.Now().Add(-100*24*time.Hour)).Scan(&oldActionID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pool.QueryRow(ctx, `INSERT INTO browser_actions (user_id, conversation_id, site, action, outcome, created_at)
+		VALUES ($1, $2, 'example.com', 'click', 'ok', $3) RETURNING id`, f.user, convID, time.Now().Add(-10*24*time.Hour)).Scan(&recentActionID); err != nil {
+		t.Fatal(err)
+	}
+
+	oldImg, recentImg := uuid.New(), uuid.New()
+	f.exec(`INSERT INTO image_requests (id, user_id, count, status, created_at) VALUES ($1, $2, 1, 'done', $3)`,
+		oldImg, f.user, time.Now().Add(-10*24*time.Hour))
+	f.exec(`INSERT INTO image_requests (id, user_id, count, status, created_at) VALUES ($1, $2, 1, 'done', $3)`,
+		recentImg, f.user, time.Now().Add(-2*24*time.Hour))
+
+	oldResearch, recentResearch := uuid.New(), uuid.New()
+	f.exec(`INSERT INTO research_starts (id, user_id, created_at) VALUES ($1, $2, $3)`,
+		oldResearch, f.user, time.Now().Add(-70*24*time.Hour))
+	f.exec(`INSERT INTO research_starts (id, user_id, created_at) VALUES ($1, $2, $3)`,
+		recentResearch, f.user, time.Now().Add(-20*24*time.Hour))
+
+	f.server.CleanupNow(ctx)
+
+	count := func(query string, arg any) int {
+		var n int
+		if err := f.pool.QueryRow(ctx, query, arg).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if count(`SELECT count(*) FROM plugin_confirmations WHERE id = $1`, oldConf) != 0 {
+		t.Error("old settled plugin_confirmation was not deleted")
+	}
+	if count(`SELECT count(*) FROM plugin_confirmations WHERE id = $1`, recentConf) != 1 {
+		t.Error("recent plugin_confirmation was deleted")
+	}
+	if count(`SELECT count(*) FROM plugin_confirmations WHERE id = $1`, pendingConf) != 1 {
+		t.Error("pending plugin_confirmation on live run was deleted")
+	}
+	assertAuditKept := func() {
+		t.Helper()
+		if count(`SELECT count(*) FROM plugin_calls WHERE id = $1`, oldCallID) != 1 ||
+			count(`SELECT count(*) FROM browser_actions WHERE id = $1`, oldActionID) != 1 {
+			t.Fatal("deleted audit history without an explicit, valid retention period")
+		}
+	}
+	assertAuditKept() // Unconfigured on upgrade.
+	for _, raw := range []string{"0", "-1", "3651", `"invalid"`, "3650"} {
+		f.exec("INSERT INTO app_settings (key,value) VALUES ($1,$2::jsonb) ON CONFLICT (key) DO UPDATE SET value=excluded.value", settingAuditLogRetentionDays, raw)
+		f.server.CleanupNow(ctx)
+		assertAuditKept()
+	}
+	f.exec("UPDATE app_settings SET value='90'::jsonb WHERE key=$1", settingAuditLogRetentionDays)
+	f.server.CleanupNow(ctx)
+	if count(`SELECT count(*) FROM plugin_calls WHERE id = $1`, oldCallID) != 0 {
+		t.Error("old plugin_call was not deleted")
+	}
+	if count(`SELECT count(*) FROM plugin_calls WHERE id = $1`, recentCallID) != 1 {
+		t.Error("recent plugin_call was deleted")
+	}
+	if count(`SELECT count(*) FROM browser_actions WHERE id = $1`, oldActionID) != 0 {
+		t.Error("old browser_action was not deleted")
+	}
+	if count(`SELECT count(*) FROM browser_actions WHERE id = $1`, recentActionID) != 1 {
+		t.Error("recent browser_action was deleted")
+	}
+	if count(`SELECT count(*) FROM image_requests WHERE id = $1`, oldImg) != 0 {
+		t.Error("old image_request was not deleted")
+	}
+	if count(`SELECT count(*) FROM image_requests WHERE id = $1`, recentImg) != 1 {
+		t.Error("recent image_request was deleted")
+	}
+	if count(`SELECT count(*) FROM research_starts WHERE id = $1`, oldResearch) != 0 {
+		t.Error("old research_start was not deleted")
+	}
+	if count(`SELECT count(*) FROM research_starts WHERE id = $1`, recentResearch) != 1 {
+		t.Error("recent research_start was deleted")
+	}
+}
+
+// A failed enqueue must roll back the associated deletes, including cascade
+// rows. After commit a newly constructed worker alone can finish the batch.
+func TestCleanupCommitsFileJobsWithRows(t *testing.T) {
+	f := newCleanupFixture(t)
+	ctx := context.Background()
+	temp, tempKey := f.conversation(true, 2*temporaryLifetime, 0)
+	deleted, deletedKey := f.conversation(false, 2*deletedRetention, deletedRetention+time.Hour)
+	upload := f.upload(unclaimedUploadLifetime + time.Hour)
+	keys := []string{tempKey, deletedKey, upload}
+	for _, key := range keys {
+		// Even when old enough, the orphan sweep must defer to the queue.
+		f.age(key, 2*orphanGrace)
+	}
+	const reset = "ALTER TABLE pending_file_deletions DROP CONSTRAINT IF EXISTS reject_cleanup_jobs"
+	f.exec(reset)
+	t.Cleanup(func() { _, _ = f.pool.Exec(ctx, reset) })
+	f.exec("ALTER TABLE pending_file_deletions ADD CONSTRAINT reject_cleanup_jobs CHECK (false) NOT VALID")
+	f.server.CleanupNow(ctx)
+	if !f.conversationExists(temp) || !f.conversationExists(deleted) {
+		t.Fatal("failed enqueue did not roll back conversation deletion")
+	}
+	for _, key := range keys {
+		if !f.rowExists(key) || !f.fileExists(key) {
+			t.Fatalf("lost row or bytes on enqueue failure for %q", key)
+		}
+	}
+	f.exec(reset)
+	f.server.CleanupNow(ctx)
+	f.server.CleanupNow(ctx)
+	if f.conversationExists(temp) || f.conversationExists(deleted) {
+		t.Fatal("cleanup did not remove expired conversations")
+	}
+	for _, key := range keys {
+		var n int
+		if err := f.pool.QueryRow(ctx, "SELECT count(*) FROM pending_file_deletions WHERE storage_key=$1", key).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if f.rowExists(key) || !f.fileExists(key) || n != 1 {
+			t.Fatalf("expected one durable job and no synchronous delete for %q, jobs=%d", key, n)
+		}
+	}
+	restarted := NewServer(&config.Config{}, f.pool, f.local, nil)
+	if n := restarted.DrainFileDeletions(ctx); n != len(keys) {
+		t.Fatalf("removed %d files after restart, expected %d", n, len(keys))
+	}
+	for _, key := range keys {
+		if f.fileExists(key) {
+			t.Fatalf("worker left %q behind", key)
+		}
 	}
 }

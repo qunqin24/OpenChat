@@ -63,6 +63,9 @@ func (s *Server) DeleteUser(w http.ResponseWriter, r *http.Request, userId opena
 		if gone.AvatarKey != nil {
 			files = append(files, *gone.AvatarKey)
 		}
+		if err := s.enqueueFileDeletions(ctx, q, files); err != nil {
+			return err
+		}
 		if target.Role == sqlc.UserRoleAdmin && !target.DisabledAt.Valid {
 			admins, err := q.CountAdmins(ctx)
 			if err != nil {
@@ -88,8 +91,10 @@ func (s *Server) DeleteUser(w http.ResponseWriter, r *http.Request, userId opena
 	for _, id := range stopped {
 		s.runner.Cancel(id)
 	}
-	removed := s.removeFiles(ctx, files)
+	if len(files) > 0 {
+		s.wakeFileDeleter()
+	}
 	slog.InfoContext(ctx, "account deleted",
-		"user_id", userId, "role", target.Role, "runs_stopped", len(stopped), "files", removed, "actor", actor.Email)
+		"user_id", userId, "role", target.Role, "runs_stopped", len(stopped), "files_queued", len(files), "actor", actor.Email)
 	w.WriteHeader(http.StatusNoContent)
 }

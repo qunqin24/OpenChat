@@ -1209,11 +1209,13 @@ func (s *Server) reportLimit(ctx context.Context) int {
 // messages call for, and delivers its report if nobody is there to take it.
 // It returns at once; the work is on goroutines of its own.
 func (s *Server) AfterRun(run sqlc.Run) {
-	go s.afterRun(run)
+	s.bg.goRun("after run", func(bgCtx context.Context) {
+		s.afterRun(bgCtx, run)
+	})
 }
 
-func (s *Server) afterRun(run sqlc.Run) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+func (s *Server) afterRun(bgCtx context.Context, run sqlc.Run) {
+	ctx, cancel := context.WithTimeout(bgCtx, 30*time.Second)
 	defer cancel()
 	defer func() {
 		if p := recover(); p != nil {
@@ -1361,7 +1363,7 @@ func (s *Server) deliverReports(ctx context.Context, parentID uuid.UUID) {
 // sub-agent with no run. Normally there are none; a process that died between
 // a report and its delivery leaves some.
 func (s *Server) StartSubagentSweep(ctx context.Context) {
-	go func() {
+	s.bg.goLoop(ctx, "subagent sweep", func(ctx context.Context) {
 		ticker := time.NewTicker(sweepSubagentsEvery)
 		defer ticker.Stop()
 		for {
@@ -1372,7 +1374,7 @@ func (s *Server) StartSubagentSweep(ctx context.Context) {
 				s.SweepSubagents(ctx)
 			}
 		}
-	}()
+	})
 }
 
 // SweepSubagents is one pass of StartSubagentSweep.

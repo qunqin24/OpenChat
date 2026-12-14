@@ -296,6 +296,8 @@ func taskLine(row sqlc.ScheduledTask, loc *time.Location) string {
 	switch {
 	case !row.Enabled:
 		status = "paused"
+	case row.PendingDispatchID != nil:
+		status = "awaiting dispatch"
 	case !row.NextRunAt.Valid:
 		status = "done"
 	}

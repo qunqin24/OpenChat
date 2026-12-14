@@ -68,8 +68,108 @@ WHERE id IN (SELECT a.id
 RETURNING storage_key;
 
 -- name: ListKnownStorageKeys :many
--- Which of these keys an attachment row still wants: what the orphan sweep
--- asks before it removes a file from the disk.
+-- Queued keys belong to the location-aware worker. The local orphan sweep
+-- must not bypass a retry or delete a same-named file at a new location.
 SELECT storage_key
 FROM attachments
+WHERE storage_key = ANY (sqlc.arg('keys')::text[])
+UNION ALL
+SELECT storage_key
+FROM pending_file_deletions
 WHERE storage_key = ANY (sqlc.arg('keys')::text[]);
+
+-- name: DeleteOldPluginConfirmations :execrows
+-- Settled plugin/browser confirmations past their retention; pending rows of
+-- live runs stay until answered or expired.
+DELETE FROM plugin_confirmations
+WHERE id IN (SELECT c.id
+             FROM plugin_confirmations c
+             WHERE c.status <> 'pending'
+               AND c.created_at < sqlc.arg('before')
+             ORDER BY c.created_at
+             LIMIT sqlc.arg('row_limit')
+                 FOR UPDATE SKIP LOCKED);
+
+-- name: DeleteOldPluginCalls :execrows
+-- Plugin call audit rows past their retention.
+DELETE FROM plugin_calls
+WHERE id IN (SELECT p.id
+             FROM plugin_calls p
+             WHERE p.created_at < sqlc.arg('before')
+             ORDER BY p.created_at
+             LIMIT sqlc.arg('row_limit')
+                 FOR UPDATE SKIP LOCKED);
+
+-- name: DeleteOldBrowserActions :execrows
+-- Browser action audit rows past their retention.
+DELETE FROM browser_actions
+WHERE id IN (SELECT b.id
+             FROM browser_actions b
+             WHERE b.created_at < sqlc.arg('before')
+             ORDER BY b.created_at
+             LIMIT sqlc.arg('row_limit')
+                 FOR UPDATE SKIP LOCKED);
+
+-- name: DeleteOldImageRequests :execrows
+-- Image generation quota rows past their retention (daily quota only counts today).
+DELETE FROM image_requests
+WHERE id IN (SELECT r.id
+             FROM image_requests r
+             WHERE r.created_at < sqlc.arg('before')
+             ORDER BY r.created_at
+             LIMIT sqlc.arg('row_limit')
+                 FOR UPDATE SKIP LOCKED);
+
+-- name: DeleteOldResearchStarts :execrows
+-- Deep research quota rows past their retention (monthly quota only counts this month).
+DELETE FROM research_starts
+WHERE id IN (SELECT r.id
+             FROM research_starts r
+             WHERE r.created_at < sqlc.arg('before')
+             ORDER BY r.created_at
+             LIMIT sqlc.arg('row_limit')
+                 FOR UPDATE SKIP LOCKED);
+
+-- name: EnqueueFileDeletions :exec
+-- Records storage keys whose owning rows were deleted in the same transaction
+-- so a background worker removes their bytes without blocking the request.
+INSERT INTO pending_file_deletions (storage_key, storage_location)
+SELECT k, sqlc.arg('storage_location')::text
+FROM unnest(sqlc.arg('keys')::text[]) AS k
+WHERE k <> '';
+
+-- name: ClaimPendingFileDeletions :many
+-- Claims a batch of due storage keys and leases them until lease_until so
+-- concurrent servers do not delete the same key twice while S3 calls run outside
+-- any database transaction.
+UPDATE pending_file_deletions
+SET next_attempt_at = sqlc.arg('lease_until')
+WHERE id IN (SELECT p.id
+             FROM pending_file_deletions p
+             WHERE p.next_attempt_at <= sqlc.arg('now')
+             ORDER BY p.next_attempt_at, p.id
+             LIMIT sqlc.arg('row_limit')
+                 FOR UPDATE SKIP LOCKED)
+RETURNING id, storage_key, storage_location, attempts;
+
+-- name: DeletePendingFileDeletion :exec
+DELETE FROM pending_file_deletions
+WHERE id = $1;
+
+-- name: RetryPendingFileDeletion :exec
+UPDATE pending_file_deletions
+SET attempts        = attempts + 1,
+    next_attempt_at = sqlc.arg('next_attempt_at'),
+    last_error      = sqlc.arg('last_error')
+WHERE id = sqlc.arg('id');
+
+-- name: DeleteOldTaskDispatches :execrows
+-- Settled scheduled_task_dispatches rows past their retention.
+DELETE FROM scheduled_task_dispatches
+WHERE id IN (SELECT d.id
+             FROM scheduled_task_dispatches d
+             WHERE d.status <> 'pending'
+               AND d.created_at < sqlc.arg('before')
+             ORDER BY d.created_at
+             LIMIT sqlc.arg('row_limit')
+                 FOR UPDATE SKIP LOCKED);

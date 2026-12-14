@@ -23,7 +23,7 @@ func (q *Queries) DeleteModelOverride(ctx context.Context, modelID string) error
 }
 
 const getModelOverride = `-- name: GetModelOverride :one
-SELECT model_id, kind, reasoning, tool_call, input_modalities, context_limit, input_limit, output_limit, reasoning_efforts, updated_at, admin_only, capacity, capacity_period, capacity_admin_exempt, capacity_since, image_price, audio_price
+SELECT model_id, kind, reasoning, tool_call, input_modalities, context_limit, input_limit, output_limit, reasoning_efforts, updated_at, admin_only, capacity, capacity_period, capacity_admin_exempt, capacity_since, image_price, audio_price, native_search_tool
 FROM model_overrides
 WHERE model_id = $1
 `
@@ -49,12 +49,13 @@ func (q *Queries) GetModelOverride(ctx context.Context, modelID string) (ModelOv
 		&i.CapacitySince,
 		&i.ImagePrice,
 		&i.AudioPrice,
+		&i.NativeSearchTool,
 	)
 	return i, err
 }
 
 const listModelOverrides = `-- name: ListModelOverrides :many
-SELECT model_id, kind, reasoning, tool_call, input_modalities, context_limit, input_limit, output_limit, reasoning_efforts, updated_at, admin_only, capacity, capacity_period, capacity_admin_exempt, capacity_since, image_price, audio_price
+SELECT model_id, kind, reasoning, tool_call, input_modalities, context_limit, input_limit, output_limit, reasoning_efforts, updated_at, admin_only, capacity, capacity_period, capacity_admin_exempt, capacity_since, image_price, audio_price, native_search_tool
 FROM model_overrides
 WHERE model_id = ANY ($1::text[])
 `
@@ -86,6 +87,7 @@ func (q *Queries) ListModelOverrides(ctx context.Context, modelIds []string) ([]
 			&i.CapacitySince,
 			&i.ImagePrice,
 			&i.AudioPrice,
+			&i.NativeSearchTool,
 		); err != nil {
 			return nil, err
 		}
@@ -188,7 +190,7 @@ VALUES ($1, $2)
 ON CONFLICT (model_id) DO UPDATE
     SET capacity_since = excluded.capacity_since,
         updated_at     = now()
-RETURNING model_id, kind, reasoning, tool_call, input_modalities, context_limit, input_limit, output_limit, reasoning_efforts, updated_at, admin_only, capacity, capacity_period, capacity_admin_exempt, capacity_since, image_price, audio_price
+RETURNING model_id, kind, reasoning, tool_call, input_modalities, context_limit, input_limit, output_limit, reasoning_efforts, updated_at, admin_only, capacity, capacity_period, capacity_admin_exempt, capacity_since, image_price, audio_price, native_search_tool
 `
 
 type ResetModelCapacityParams struct {
@@ -219,6 +221,7 @@ func (q *Queries) ResetModelCapacity(ctx context.Context, arg ResetModelCapacity
 		&i.CapacitySince,
 		&i.ImagePrice,
 		&i.AudioPrice,
+		&i.NativeSearchTool,
 	)
 	return i, err
 }
@@ -226,17 +229,19 @@ func (q *Queries) ResetModelCapacity(ctx context.Context, arg ResetModelCapacity
 const saveModelOverride = `-- name: SaveModelOverride :one
 INSERT INTO model_overrides (model_id, kind, reasoning, tool_call, input_modalities,
                              context_limit, input_limit, output_limit, reasoning_efforts, admin_only,
-                             capacity, capacity_period, capacity_admin_exempt, image_price, audio_price)
+                             capacity, capacity_period, capacity_admin_exempt, image_price, audio_price,
+                             native_search_tool)
 VALUES ($1, $2, $3, $4,
         $5::text[], $6, $7,
         $8, $9::text[], $10,
         $11::numeric, coalesce($12::text, 'total'),
         coalesce($13::boolean, true), $14::numeric,
-        $15::numeric)
+        $15::numeric, $16)
 ON CONFLICT (model_id) DO UPDATE
     SET kind              = excluded.kind,
         reasoning         = excluded.reasoning,
         tool_call         = excluded.tool_call,
+        native_search_tool = excluded.native_search_tool,
         input_modalities  = excluded.input_modalities,
         context_limit     = excluded.context_limit,
         input_limit       = excluded.input_limit,
@@ -251,7 +256,7 @@ ON CONFLICT (model_id) DO UPDATE
         image_price           = excluded.image_price,
         audio_price           = excluded.audio_price,
         updated_at        = now()
-RETURNING model_id, kind, reasoning, tool_call, input_modalities, context_limit, input_limit, output_limit, reasoning_efforts, updated_at, admin_only, capacity, capacity_period, capacity_admin_exempt, capacity_since, image_price, audio_price
+RETURNING model_id, kind, reasoning, tool_call, input_modalities, context_limit, input_limit, output_limit, reasoning_efforts, updated_at, admin_only, capacity, capacity_period, capacity_admin_exempt, capacity_since, image_price, audio_price, native_search_tool
 `
 
 type SaveModelOverrideParams struct {
@@ -270,6 +275,7 @@ type SaveModelOverrideParams struct {
 	CapacityAdminExempt *bool          `json:"capacity_admin_exempt"`
 	ImagePrice          pgtype.Numeric `json:"image_price"`
 	AudioPrice          pgtype.Numeric `json:"audio_price"`
+	NativeSearchTool    *string        `json:"native_search_tool"`
 }
 
 // Replaces the whole override: the settings panel always sends every field,
@@ -292,6 +298,7 @@ func (q *Queries) SaveModelOverride(ctx context.Context, arg SaveModelOverridePa
 		arg.CapacityAdminExempt,
 		arg.ImagePrice,
 		arg.AudioPrice,
+		arg.NativeSearchTool,
 	)
 	var i ModelOverride
 	err := row.Scan(
@@ -312,6 +319,7 @@ func (q *Queries) SaveModelOverride(ctx context.Context, arg SaveModelOverridePa
 		&i.CapacitySince,
 		&i.ImagePrice,
 		&i.AudioPrice,
+		&i.NativeSearchTool,
 	)
 	return i, err
 }

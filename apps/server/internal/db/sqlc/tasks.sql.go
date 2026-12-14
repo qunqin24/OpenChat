@@ -15,33 +15,47 @@ import (
 const advanceTask = `-- name: AdvanceTask :exec
 UPDATE scheduled_tasks
 SET next_run_at = $1,
-    last_run_at = $2,
-    updated_at  = now()
-WHERE id = $3
+    pending_dispatch_id = $2,
+    last_error = CASE WHEN $3::boolean THEN 'missed' ELSE last_error END,
+    updated_at = now()
+WHERE id = $4
 `
 
 type AdvanceTaskParams struct {
-	NextRunAt pgtype.Timestamptz `json:"next_run_at"`
-	RanAt     pgtype.Timestamptz `json:"ran_at"`
-	ID        uuid.UUID          `json:"id"`
+	NextRunAt         pgtype.Timestamptz `json:"next_run_at"`
+	PendingDispatchID *uuid.UUID         `json:"pending_dispatch_id"`
+	Missed            bool               `json:"missed"`
+	ID                uuid.UUID          `json:"id"`
 }
 
-// A due task's turn is taken: when it runs next (NULL: a one-off that has now
-// had its turn). The run it starts, or why none, is recorded after.
 func (q *Queries) AdvanceTask(ctx context.Context, arg AdvanceTaskParams) error {
-	_, err := q.db.Exec(ctx, advanceTask, arg.NextRunAt, arg.RanAt, arg.ID)
+	_, err := q.db.Exec(ctx, advanceTask,
+		arg.NextRunAt,
+		arg.PendingDispatchID,
+		arg.Missed,
+		arg.ID,
+	)
+	return err
+}
+
+const cancelPendingTaskDispatches = `-- name: CancelPendingTaskDispatches :exec
+UPDATE scheduled_task_dispatches SET status = 'cancelled', updated_at = now()
+WHERE task_id = $1 AND status = 'pending'
+`
+
+func (q *Queries) CancelPendingTaskDispatches(ctx context.Context, taskID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, cancelPendingTaskDispatches, taskID)
 	return err
 }
 
 const claimDueTasks = `-- name: ClaimDueTasks :many
-SELECT id, user_id, conversation_id, title, prompt, prompt_checked, kind, run_at, minute_of_day, weekdays, month_day, time_zone, enabled, next_run_at, last_run_at, last_run_id, last_error, created_at, updated_at
-FROM scheduled_tasks
-WHERE enabled
-  AND next_run_at IS NOT NULL
-  AND next_run_at <= $1
-ORDER BY next_run_at
+SELECT t.id, t.user_id, t.conversation_id, t.title, t.prompt, t.prompt_checked, t.kind, t.run_at, t.minute_of_day, t.weekdays, t.month_day, t.time_zone, t.enabled, t.next_run_at, t.last_run_at, t.last_run_id, t.last_error, t.created_at, t.updated_at, t.pending_dispatch_id
+FROM scheduled_tasks t JOIN conversations c ON c.id = t.conversation_id
+WHERE t.enabled AND c.deleted_at IS NULL AND t.pending_dispatch_id IS NULL
+  AND t.next_run_at <= $1
+ORDER BY t.next_run_at, t.id
 LIMIT $2
-    FOR UPDATE SKIP LOCKED
+    FOR UPDATE OF t SKIP LOCKED
 `
 
 type ClaimDueTasksParams struct {
@@ -81,6 +95,82 @@ func (q *Queries) ClaimDueTasks(ctx context.Context, arg ClaimDueTasksParams) ([
 			&i.LastError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.PendingDispatchID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimPendingTaskDispatches = `-- name: ClaimPendingTaskDispatches :many
+WITH picked AS (
+    SELECT d.id
+    FROM scheduled_task_dispatches d
+    WHERE d.status = 'pending'
+      AND (d.lease_until IS NULL OR d.lease_until <= $1)
+    ORDER BY d.scheduled_for, d.created_at
+    LIMIT $2
+        FOR UPDATE SKIP LOCKED
+),
+leased AS (
+    UPDATE scheduled_task_dispatches d
+    SET lease_until = $3, updated_at = now()
+    FROM picked
+    WHERE d.id = picked.id
+    RETURNING d.id, d.scheduled_for
+)
+SELECT l.scheduled_for, t.id, t.user_id, t.conversation_id, t.title, t.prompt, t.prompt_checked, t.kind, t.run_at, t.minute_of_day, t.weekdays, t.month_day, t.time_zone, t.enabled, t.next_run_at, t.last_run_at, t.last_run_id, t.last_error, t.created_at, t.updated_at, t.pending_dispatch_id
+FROM leased l JOIN scheduled_tasks t ON t.pending_dispatch_id = l.id
+ORDER BY l.scheduled_for
+`
+
+type ClaimPendingTaskDispatchesParams struct {
+	Now        pgtype.Timestamptz `json:"now"`
+	RowLimit   int32              `json:"row_limit"`
+	LeaseUntil pgtype.Timestamptz `json:"lease_until"`
+}
+
+type ClaimPendingTaskDispatchesRow struct {
+	ScheduledFor  pgtype.Timestamptz `json:"scheduled_for"`
+	ScheduledTask ScheduledTask      `json:"scheduled_task"`
+}
+
+func (q *Queries) ClaimPendingTaskDispatches(ctx context.Context, arg ClaimPendingTaskDispatchesParams) ([]ClaimPendingTaskDispatchesRow, error) {
+	rows, err := q.db.Query(ctx, claimPendingTaskDispatches, arg.Now, arg.RowLimit, arg.LeaseUntil)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimPendingTaskDispatchesRow{}
+	for rows.Next() {
+		var i ClaimPendingTaskDispatchesRow
+		if err := rows.Scan(
+			&i.ScheduledFor,
+			&i.ScheduledTask.ID,
+			&i.ScheduledTask.UserID,
+			&i.ScheduledTask.ConversationID,
+			&i.ScheduledTask.Title,
+			&i.ScheduledTask.Prompt,
+			&i.ScheduledTask.PromptChecked,
+			&i.ScheduledTask.Kind,
+			&i.ScheduledTask.RunAt,
+			&i.ScheduledTask.MinuteOfDay,
+			&i.ScheduledTask.Weekdays,
+			&i.ScheduledTask.MonthDay,
+			&i.ScheduledTask.TimeZone,
+			&i.ScheduledTask.Enabled,
+			&i.ScheduledTask.NextRunAt,
+			&i.ScheduledTask.LastRunAt,
+			&i.ScheduledTask.LastRunID,
+			&i.ScheduledTask.LastError,
+			&i.ScheduledTask.CreatedAt,
+			&i.ScheduledTask.UpdatedAt,
+			&i.ScheduledTask.PendingDispatchID,
 		); err != nil {
 			return nil, err
 		}
@@ -98,7 +188,7 @@ FROM scheduled_tasks t
          JOIN conversations c ON c.id = t.conversation_id
 WHERE t.user_id = $1
   AND t.enabled
-  AND t.next_run_at IS NOT NULL
+  AND (t.next_run_at IS NOT NULL OR t.pending_dispatch_id IS NOT NULL)
   AND c.deleted_at IS NULL
 `
 
@@ -117,7 +207,7 @@ VALUES ($1, $2, $3, $4,
         $5, $6, $7, $8,
         $9, $10, $11, $12,
         $13)
-RETURNING id, user_id, conversation_id, title, prompt, prompt_checked, kind, run_at, minute_of_day, weekdays, month_day, time_zone, enabled, next_run_at, last_run_at, last_run_id, last_error, created_at, updated_at
+RETURNING id, user_id, conversation_id, title, prompt, prompt_checked, kind, run_at, minute_of_day, weekdays, month_day, time_zone, enabled, next_run_at, last_run_at, last_run_id, last_error, created_at, updated_at, pending_dispatch_id
 `
 
 type CreateTaskParams struct {
@@ -173,8 +263,34 @@ func (q *Queries) CreateTask(ctx context.Context, arg CreateTaskParams) (Schedul
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PendingDispatchID,
 	)
 	return i, err
+}
+
+const createTaskDispatch = `-- name: CreateTaskDispatch :one
+INSERT INTO scheduled_task_dispatches (task_id, scheduled_for, lease_until)
+VALUES ($1, $2, $3)
+ON CONFLICT (task_id, scheduled_for) DO UPDATE
+SET id = EXCLUDED.id, status = 'pending', lease_until = EXCLUDED.lease_until,
+    created_at = now(), updated_at = now()
+WHERE scheduled_task_dispatches.status = 'cancelled'
+RETURNING id
+`
+
+type CreateTaskDispatchParams struct {
+	TaskID       uuid.UUID          `json:"task_id"`
+	ScheduledFor pgtype.Timestamptz `json:"scheduled_for"`
+	LeaseUntil   pgtype.Timestamptz `json:"lease_until"`
+}
+
+// A cancelled turn may be scheduled again at exactly the same time. Give
+// it a fresh id so an old worker can never settle the new turn.
+func (q *Queries) CreateTaskDispatch(ctx context.Context, arg CreateTaskDispatchParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, createTaskDispatch, arg.TaskID, arg.ScheduledFor, arg.LeaseUntil)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const deleteTask = `-- name: DeleteTask :execrows
@@ -196,8 +312,52 @@ func (q *Queries) DeleteTask(ctx context.Context, arg DeleteTaskParams) (int64, 
 	return result.RowsAffected(), nil
 }
 
+const finishUnstartedTask = `-- name: FinishUnstartedTask :exec
+WITH owned AS (
+    SELECT t.id, t.pending_dispatch_id
+    FROM scheduled_tasks t
+    WHERE t.id = $3 AND t.pending_dispatch_id = $4::uuid
+    FOR UPDATE OF t
+), settled AS (
+    UPDATE scheduled_task_dispatches d
+    SET status = CASE WHEN $1::text IS NULL THEN 'cancelled' ELSE 'failed' END,
+        last_error = $1, updated_at = now()
+    FROM owned
+    WHERE d.task_id = owned.id AND d.id = owned.pending_dispatch_id AND d.status = 'pending'
+    RETURNING d.task_id, d.id
+)
+UPDATE scheduled_tasks t
+SET pending_dispatch_id = NULL,
+    last_error = COALESCE($1::text, t.last_error),
+    enabled = t.enabled AND NOT $2::boolean,
+    next_run_at = CASE WHEN $2::boolean THEN NULL ELSE t.next_run_at END,
+    updated_at = now()
+FROM settled
+WHERE t.id = settled.task_id AND t.pending_dispatch_id = settled.id
+`
+
+type FinishUnstartedTaskParams struct {
+	Reason     *string   `json:"reason"`
+	Pause      bool      `json:"pause"`
+	TaskID     uuid.UUID `json:"task_id"`
+	DispatchID uuid.UUID `json:"dispatch_id"`
+}
+
+// Lock the task before the dispatch, matching the success and edit paths.
+// Losing ownership (edit, pause, deletion, another worker) makes both
+// updates no-ops. A NULL reason represents cancellation.
+func (q *Queries) FinishUnstartedTask(ctx context.Context, arg FinishUnstartedTaskParams) error {
+	_, err := q.db.Exec(ctx, finishUnstartedTask,
+		arg.Reason,
+		arg.Pause,
+		arg.TaskID,
+		arg.DispatchID,
+	)
+	return err
+}
+
 const getTask = `-- name: GetTask :one
-SELECT t.id, t.user_id, t.conversation_id, t.title, t.prompt, t.prompt_checked, t.kind, t.run_at, t.minute_of_day, t.weekdays, t.month_day, t.time_zone, t.enabled, t.next_run_at, t.last_run_at, t.last_run_id, t.last_error, t.created_at, t.updated_at
+SELECT t.id, t.user_id, t.conversation_id, t.title, t.prompt, t.prompt_checked, t.kind, t.run_at, t.minute_of_day, t.weekdays, t.month_day, t.time_zone, t.enabled, t.next_run_at, t.last_run_at, t.last_run_id, t.last_error, t.created_at, t.updated_at, t.pending_dispatch_id
 FROM scheduled_tasks t
          JOIN conversations c ON c.id = t.conversation_id
 WHERE t.id = $1
@@ -233,13 +393,14 @@ func (q *Queries) GetTask(ctx context.Context, arg GetTaskParams) (ScheduledTask
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PendingDispatchID,
 	)
 	return i, err
 }
 
 const listTasks = `-- name: ListTasks :many
 
-SELECT t.id, t.user_id, t.conversation_id, t.title, t.prompt, t.prompt_checked, t.kind, t.run_at, t.minute_of_day, t.weekdays, t.month_day, t.time_zone, t.enabled, t.next_run_at, t.last_run_at, t.last_run_id, t.last_error, t.created_at, t.updated_at
+SELECT t.id, t.user_id, t.conversation_id, t.title, t.prompt, t.prompt_checked, t.kind, t.run_at, t.minute_of_day, t.weekdays, t.month_day, t.time_zone, t.enabled, t.next_run_at, t.last_run_at, t.last_run_id, t.last_error, t.created_at, t.updated_at, t.pending_dispatch_id
 FROM scheduled_tasks t
          JOIN conversations c ON c.id = t.conversation_id
 WHERE t.user_id = $1
@@ -279,6 +440,7 @@ func (q *Queries) ListTasks(ctx context.Context, userID uuid.UUID) ([]ScheduledT
 			&i.LastError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.PendingDispatchID,
 		); err != nil {
 			return nil, err
 		}
@@ -291,7 +453,7 @@ func (q *Queries) ListTasks(ctx context.Context, userID uuid.UUID) ([]ScheduledT
 }
 
 const lockTask = `-- name: LockTask :one
-SELECT t.id, t.user_id, t.conversation_id, t.title, t.prompt, t.prompt_checked, t.kind, t.run_at, t.minute_of_day, t.weekdays, t.month_day, t.time_zone, t.enabled, t.next_run_at, t.last_run_at, t.last_run_id, t.last_error, t.created_at, t.updated_at
+SELECT t.id, t.user_id, t.conversation_id, t.title, t.prompt, t.prompt_checked, t.kind, t.run_at, t.minute_of_day, t.weekdays, t.month_day, t.time_zone, t.enabled, t.next_run_at, t.last_run_at, t.last_run_id, t.last_error, t.created_at, t.updated_at, t.pending_dispatch_id
 FROM scheduled_tasks t
          JOIN conversations c ON c.id = t.conversation_id
 WHERE t.id = $1
@@ -330,6 +492,7 @@ func (q *Queries) LockTask(ctx context.Context, arg LockTaskParams) (ScheduledTa
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PendingDispatchID,
 	)
 	return i, err
 }
@@ -379,45 +542,47 @@ func (q *Queries) SetUserTimeZone(ctx context.Context, arg SetUserTimeZoneParams
 	return err
 }
 
-const taskFailed = `-- name: TaskFailed :exec
+const startTaskDispatch = `-- name: StartTaskDispatch :execrows
+UPDATE scheduled_task_dispatches
+SET status = 'started', run_id = $1, updated_at = now()
+WHERE id = $2 AND task_id = $3 AND status = 'pending'
+`
+
+type StartTaskDispatchParams struct {
+	RunID  *uuid.UUID `json:"run_id"`
+	ID     uuid.UUID  `json:"id"`
+	TaskID uuid.UUID  `json:"task_id"`
+}
+
+func (q *Queries) StartTaskDispatch(ctx context.Context, arg StartTaskDispatchParams) (int64, error) {
+	result, err := q.db.Exec(ctx, startTaskDispatch, arg.RunID, arg.ID, arg.TaskID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const taskStarted = `-- name: TaskStarted :execrows
 UPDATE scheduled_tasks
-SET last_error  = $1,
-    enabled     = enabled AND NOT $2::bool,
-    next_run_at = CASE WHEN $2::bool THEN NULL ELSE next_run_at END,
-    updated_at  = now()
+SET last_run_at = now(), last_run_id = $1, last_error = NULL,
+    pending_dispatch_id = CASE WHEN $2::boolean THEN NULL ELSE pending_dispatch_id END,
+    updated_at = now()
 WHERE id = $3
 `
 
-type TaskFailedParams struct {
-	LastError *string   `json:"last_error"`
-	Pause     bool      `json:"pause"`
-	ID        uuid.UUID `json:"id"`
-}
-
-// Why a turn started nothing. `pause` stops the task: a prompt content
-// moderation refuses would be refused every time.
-func (q *Queries) TaskFailed(ctx context.Context, arg TaskFailedParams) error {
-	_, err := q.db.Exec(ctx, taskFailed, arg.LastError, arg.Pause, arg.ID)
-	return err
-}
-
-const taskStarted = `-- name: TaskStarted :exec
-UPDATE scheduled_tasks
-SET last_run_at = now(),
-    last_run_id = $1,
-    last_error  = NULL,
-    updated_at  = now()
-WHERE id = $2
-`
-
 type TaskStartedParams struct {
-	RunID *uuid.UUID `json:"run_id"`
-	ID    uuid.UUID  `json:"id"`
+	RunID     *uuid.UUID `json:"run_id"`
+	Scheduled bool       `json:"scheduled"`
+	ID        uuid.UUID  `json:"id"`
 }
 
-func (q *Queries) TaskStarted(ctx context.Context, arg TaskStartedParams) error {
-	_, err := q.db.Exec(ctx, taskStarted, arg.RunID, arg.ID)
-	return err
+// A manual run does not settle a scheduled turn.
+func (q *Queries) TaskStarted(ctx context.Context, arg TaskStartedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, taskStarted, arg.RunID, arg.Scheduled, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const taskToolContext = `-- name: TaskToolContext :one
@@ -461,28 +626,30 @@ SET title          = $1,
     time_zone      = $9,
     enabled        = $10,
     next_run_at    = $11,
-    last_error     = CASE WHEN $12::bool THEN NULL ELSE last_error END,
+    pending_dispatch_id = $12,
+    last_error     = CASE WHEN $13::bool THEN NULL ELSE last_error END,
     updated_at     = now()
-WHERE id = $13
-  AND user_id = $14
-RETURNING id, user_id, conversation_id, title, prompt, prompt_checked, kind, run_at, minute_of_day, weekdays, month_day, time_zone, enabled, next_run_at, last_run_at, last_run_id, last_error, created_at, updated_at
+WHERE id = $14
+  AND user_id = $15
+RETURNING id, user_id, conversation_id, title, prompt, prompt_checked, kind, run_at, minute_of_day, weekdays, month_day, time_zone, enabled, next_run_at, last_run_at, last_run_id, last_error, created_at, updated_at, pending_dispatch_id
 `
 
 type UpdateTaskParams struct {
-	Title         string             `json:"title"`
-	Prompt        string             `json:"prompt"`
-	PromptChecked *string            `json:"prompt_checked"`
-	Kind          string             `json:"kind"`
-	RunAt         pgtype.Timestamptz `json:"run_at"`
-	MinuteOfDay   *int32             `json:"minute_of_day"`
-	Weekdays      []int16            `json:"weekdays"`
-	MonthDay      *int16             `json:"month_day"`
-	TimeZone      string             `json:"time_zone"`
-	Enabled       bool               `json:"enabled"`
-	NextRunAt     pgtype.Timestamptz `json:"next_run_at"`
-	ClearError    bool               `json:"clear_error"`
-	ID            uuid.UUID          `json:"id"`
-	UserID        uuid.UUID          `json:"user_id"`
+	Title             string             `json:"title"`
+	Prompt            string             `json:"prompt"`
+	PromptChecked     *string            `json:"prompt_checked"`
+	Kind              string             `json:"kind"`
+	RunAt             pgtype.Timestamptz `json:"run_at"`
+	MinuteOfDay       *int32             `json:"minute_of_day"`
+	Weekdays          []int16            `json:"weekdays"`
+	MonthDay          *int16             `json:"month_day"`
+	TimeZone          string             `json:"time_zone"`
+	Enabled           bool               `json:"enabled"`
+	NextRunAt         pgtype.Timestamptz `json:"next_run_at"`
+	PendingDispatchID *uuid.UUID         `json:"pending_dispatch_id"`
+	ClearError        bool               `json:"clear_error"`
+	ID                uuid.UUID          `json:"id"`
+	UserID            uuid.UUID          `json:"user_id"`
 }
 
 // Everything a person can change at once; the caller fills in what stays.
@@ -499,6 +666,7 @@ func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Schedul
 		arg.TimeZone,
 		arg.Enabled,
 		arg.NextRunAt,
+		arg.PendingDispatchID,
 		arg.ClearError,
 		arg.ID,
 		arg.UserID,
@@ -524,6 +692,7 @@ func (q *Queries) UpdateTask(ctx context.Context, arg UpdateTaskParams) (Schedul
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PendingDispatchID,
 	)
 	return i, err
 }

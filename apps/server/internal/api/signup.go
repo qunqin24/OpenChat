@@ -77,11 +77,15 @@ type signupSwitches struct {
 // signupSwitches reads them. A setting that cannot be read is an error, not a
 // default: either answer would be a guess about who is let in.
 func (s *Server) signupSwitches(ctx context.Context) (signupSwitches, error) {
-	open, err := boolSettingOr(ctx, s.q, settingAllowRegistration, true)
+	bag, err := loadSettingBag(ctx, s.q, settingAllowRegistration, settingRegistrationApproval)
 	if err != nil {
 		return signupSwitches{}, err
 	}
-	approval, err := boolSettingOr(ctx, s.q, settingRegistrationApproval, true)
+	open, err := bag.boolOr(settingAllowRegistration, true)
+	if err != nil {
+		return signupSwitches{}, err
+	}
+	approval, err := bag.boolOr(settingRegistrationApproval, true)
 	if err != nil {
 		return signupSwitches{}, err
 	}

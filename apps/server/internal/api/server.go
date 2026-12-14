@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/qunqin24/openchat/apps/server/internal/agent"
+	"github.com/qunqin24/openchat/apps/server/internal/approvals"
 	"github.com/qunqin24/openchat/apps/server/internal/auth"
 	"github.com/qunqin24/openchat/apps/server/internal/config"
 	"github.com/qunqin24/openchat/apps/server/internal/db/sqlc"
@@ -28,10 +30,12 @@ import (
 
 // Server wires the handlers to their dependencies.
 type Server struct {
-	cfg   *config.Config
-	pool  *pgxpool.Pool
-	q     *sqlc.Queries
-	store blobStore
+	// Serialize partial updates to the search preference and blocklist.
+	webSearchMu sync.Mutex
+	cfg         *config.Config
+	pool        *pgxpool.Pool
+	q           *sqlc.Queries
+	store       blobStore
 	// local is the store's local driver, which is what serves the signed URLs
 	// of files kept on this server's disk. Nil when the store has none.
 	local func() *storage.Local
@@ -44,9 +48,9 @@ type Server struct {
 	// secrets seals plugin credentials (internal/secrets); without a key the
 	// parts of plugins that need one are refused.
 	secrets *secrets.Box
-	// pluginWaits holds, by confirmation id, the channel a plugin call that
-	// waits for the person to allow it listens on (plugin_code.go).
-	pluginWaits sync.Map
+	// approvals coordinates in-process waits for plugin and browser
+	// confirmation prompts (internal/approvals).
+	approvals approvals.Broker
 	// pluginRefreshes holds, by person and plugin, the one-slot channel a token
 	// refresh holds while it runs (pluginToken), so concurrent tool calls do
 	// not each spend the same refresh token.
@@ -71,6 +75,16 @@ type Server struct {
 	updates updateChecker
 	// browser is the browser tool's sessions and proxy (browser.go).
 	browser browsers
+	// bg tracks background loops and post-run goroutines for clean shutdown.
+	bg bgGroup
+	// shuttingDown is set when shutdown starts so /readyz returns 503 immediately.
+	shuttingDown atomic.Bool
+	// codemodeSlots bounds concurrent plugin_code Goja VMs across the process.
+	codemodeOnce  sync.Once
+	codemodeSlots chan struct{}
+	// fileDeleteWake nudges the background pending_file_deletions worker.
+	fileDeleteOnce sync.Once
+	fileDeleteWake chan struct{}
 }
 
 var _ ServerInterface = (*Server)(nil)
@@ -105,6 +119,28 @@ func NewServer(cfg *config.Config, pool *pgxpool.Pool, store storage.Backend, ru
 // UseSecrets gives the server the box that seals plugin credentials.
 func (s *Server) UseSecrets(box *secrets.Box) { s.secrets = box }
 
+// UseEndUsers lets the server share the EndUsers cache constructed for the
+// runner instead of keeping a second copy in memory.
+func (s *Server) UseEndUsers(eu *EndUsers) {
+	if eu != nil {
+		s.endUsers = eu
+	}
+}
+
+// BindRunner attaches the server's runtime hooks (ordered server tools, turn
+// notes, sub-agent delivery, and post-run side effects) to r in one call.
+func (s *Server) BindRunner(r *agent.Runner) {
+	if r == nil {
+		return
+	}
+	r.Configure(agent.Hooks{
+		Tools:     s.ServerTools,
+		TurnNote:  s.TurnNote,
+		Subagents: s.SubagentHooks(),
+		AfterRun:  s.AfterRun,
+	})
+}
+
 // GetHealth reports liveness and, best-effort, database reachability.
 func (s *Server) GetHealth(w http.ResponseWriter, r *http.Request) {
 	status := HealthStatus("ok")
@@ -112,6 +148,31 @@ func (s *Server) GetHealth(w http.ResponseWriter, r *http.Request) {
 		status = HealthStatus("degraded")
 	}
 	httpx.JSON(w, http.StatusOK, Health{Status: status, Version: s.cfg.Version})
+}
+
+// GetLivez reports process liveness without touching external dependencies.
+func (s *Server) GetLivez(w http.ResponseWriter, r *http.Request) {
+	httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// GetReadyz reports whether the server is ready to serve traffic: 503 once
+// shutdown has started or when PostgreSQL cannot be reached within 2 seconds.
+func (s *Server) GetReadyz(w http.ResponseWriter, r *http.Request) {
+	if s.shuttingDown.Load() {
+		httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{"status": "shutting_down"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if s.pool == nil {
+		httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
+		return
+	}
+	if err := s.pool.Ping(ctx); err != nil {
+		httpx.JSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 // logWarn records a failure that should not fail the request.

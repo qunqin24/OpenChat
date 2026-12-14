@@ -40,8 +40,6 @@ type Querier interface {
 	// that already is keeps the reason and who, and replaces the note only when
 	// one is given. Enabling clears all three.
 	AdminUpdateUser(ctx context.Context, arg AdminUpdateUserParams) (User, error)
-	// A due task's turn is taken: when it runs next (NULL: a one-off that has now
-	// had its turn). The run it starts, or why none, is recorded after.
 	AdvanceTask(ctx context.Context, arg AdvanceTaskParams) error
 	// The person's answer to a call still waiting in their conversation.
 	AnswerPluginConfirmation(ctx context.Context, arg AnswerPluginConfirmationParams) (PluginConfirmation, error)
@@ -75,6 +73,7 @@ type Querier interface {
 	// it would go on calling the model and holding its owner's run slot. The
 	// runs of their sub-agents go too.
 	CancelConversationRuns(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error)
+	CancelPendingTaskDispatches(ctx context.Context, taskID uuid.UUID) error
 	// Stop pressed for every run the account has going, before it is deleted:
 	// the runner is told after the commit.
 	CancelUserRuns(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error)
@@ -86,10 +85,15 @@ type Querier interface {
 	// server's pass skips them. The caller moves each one's next_run_at on in the
 	// same transaction, so it is taken once.
 	ClaimDueTasks(ctx context.Context, arg ClaimDueTasksParams) ([]ScheduledTask, error)
+	// Claims a batch of due storage keys and leases them until lease_until so
+	// concurrent servers do not delete the same key twice while S3 calls run outside
+	// any database transaction.
+	ClaimPendingFileDeletions(ctx context.Context, arg ClaimPendingFileDeletionsParams) ([]ClaimPendingFileDeletionsRow, error)
 	// The reports waiting for a conversation, oldest first, held until the
 	// transaction that delivers them ends. Only a background sub-agent's: a
 	// foreground one's is taken by the call waiting for it (TakeReportForTool).
 	ClaimPendingReports(ctx context.Context, parentID uuid.UUID) ([]SubagentReport, error)
+	ClaimPendingTaskDispatches(ctx context.Context, arg ClaimPendingTaskDispatchesParams) ([]ClaimPendingTaskDispatchesRow, error)
 	// Hands the files a tool stored in a run to the row that holds its result.
 	ClaimRunFiles(ctx context.Context, arg ClaimRunFilesParams) error
 	// Whether the browser is open in a conversation, for its runs' tools.
@@ -162,6 +166,9 @@ type Querier interface {
 	// runs do work the main agent handed over, and the reports they hand back.
 	CreateSubagentConversation(ctx context.Context, arg CreateSubagentConversationParams) (Conversation, error)
 	CreateTask(ctx context.Context, arg CreateTaskParams) (ScheduledTask, error)
+	// A cancelled turn may be scheduled again at exactly the same time. Give
+	// it a fresh id so an old worker can never settle the new turn.
+	CreateTaskDispatch(ctx context.Context, arg CreateTaskDispatchParams) (uuid.UUID, error)
 	CreateToolImage(ctx context.Context, arg CreateToolImageParams) (uuid.UUID, error)
 	CreateWebAuthnChallenge(ctx context.Context, arg CreateWebAuthnChallengeParams) (uuid.UUID, error)
 	// Deletes an account and, by
@@ -216,8 +223,21 @@ type Querier interface {
 	// What the log holds about a memory goes when the person deletes the memory.
 	DeleteMemoryEventsFor(ctx context.Context, arg DeleteMemoryEventsForParams) error
 	DeleteModelOverride(ctx context.Context, modelID string) error
+	// Browser action audit rows past their retention.
+	DeleteOldBrowserActions(ctx context.Context, arg DeleteOldBrowserActionsParams) (int64, error)
+	// Image generation quota rows past their retention (daily quota only counts today).
+	DeleteOldImageRequests(ctx context.Context, arg DeleteOldImageRequestsParams) (int64, error)
 	DeleteOldMemoryEvents(ctx context.Context, before pgtype.Timestamptz) (int64, error)
+	// Plugin call audit rows past their retention.
+	DeleteOldPluginCalls(ctx context.Context, arg DeleteOldPluginCallsParams) (int64, error)
+	// Settled plugin/browser confirmations past their retention; pending rows of
+	// live runs stay until answered or expired.
+	DeleteOldPluginConfirmations(ctx context.Context, arg DeleteOldPluginConfirmationsParams) (int64, error)
 	DeleteOldRequestTraces(ctx context.Context, arg DeleteOldRequestTracesParams) (int64, error)
+	// Deep research quota rows past their retention (monthly quota only counts this month).
+	DeleteOldResearchStarts(ctx context.Context, arg DeleteOldResearchStartsParams) (int64, error)
+	// Settled scheduled_task_dispatches rows past their retention.
+	DeleteOldTaskDispatches(ctx context.Context, arg DeleteOldTaskDispatchesParams) (int64, error)
 	// Queued sub-agents nothing waits for any more: the run that launched them
 	// is over (a process died while they waited, and the run was stopped before
 	// it could take up the wait again). One moved to the background waits on the
@@ -229,6 +249,7 @@ type Querier interface {
 	DeleteOtherUserSessions(ctx context.Context, arg DeleteOtherUserSessionsParams) error
 	DeleteOwnedSkill(ctx context.Context, arg DeleteOwnedSkillParams) (uuid.UUID, error)
 	DeletePasskey(ctx context.Context, arg DeletePasskeyParams) (int64, error)
+	DeletePendingFileDeletion(ctx context.Context, id int64) error
 	// A plugin an administrator added; a built-in one is turned off instead.
 	DeletePlugin(ctx context.Context, id uuid.UUID) (int64, error)
 	// Tools the service no longer lists.
@@ -257,6 +278,9 @@ type Querier interface {
 	// statement, for the caller to delete once this commits (cleanup.go).
 	DeleteTranscriptFrom(ctx context.Context, arg DeleteTranscriptFromParams) ([]string, error)
 	DeleteUserSessions(ctx context.Context, userID uuid.UUID) error
+	// Records storage keys whose owning rows were deleted in the same transaction
+	// so a background worker removes their bytes without blocking the request.
+	EnqueueFileDeletions(ctx context.Context, arg EnqueueFileDeletionsParams) error
 	ExistingRuns(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error)
 	ExpirePluginConfirmation(ctx context.Context, id uuid.UUID) error
 	// Calls left waiting by a run that is over: a process that died with them.
@@ -275,6 +299,10 @@ type Querier interface {
 	// Terminal. Live state is cleared in the same statement: whatever it held has
 	// already been written as messages by the commit that calls this.
 	FinishRun(ctx context.Context, arg FinishRunParams) (Run, error)
+	// Lock the task before the dispatch, matching the success and edit paths.
+	// Losing ownership (edit, pause, deletion, another worker) makes both
+	// updates no-ops. A NULL reason represents cancellation.
+	FinishUnstartedTask(ctx context.Context, arg FinishUnstartedTaskParams) error
 	GetActiveRun(ctx context.Context, conversationID uuid.UUID) (Run, error)
 	// What the local storage driver's handlers know a file by. The signature in
 	// the URL is what authorises the request, so there is no owner to check.
@@ -618,8 +646,8 @@ type Querier interface {
 	// Sub-agents a message waits for with no run going to read it: the sweep
 	// starts the run (a process that died between the two leaves this).
 	ListIdleSubagentInboxes(ctx context.Context) ([]uuid.UUID, error)
-	// Which of these keys an attachment row still wants: what the orphan sweep
-	// asks before it removes a file from the disk.
+	// Queued keys belong to the location-aware worker. The local orphan sweep
+	// must not bypass a retry or delete a same-named file at a new location.
 	ListKnownStorageKeys(ctx context.Context, keys []string) ([]string, error)
 	// The library: the files a user sent, newest first, each with the conversation
 	// it was sent in. Only conversations the user can still open - not deleted
@@ -996,6 +1024,7 @@ type Querier interface {
 	// Starts a total cap's count again from `since`. Makes the row if the model
 	// has none (every other column then at its default: no cap, nothing changed).
 	ResetModelCapacity(ctx context.Context, arg ResetModelCapacityParams) (ModelOverride, error)
+	RetryPendingFileDeletion(ctx context.Context, arg RetryPendingFileDeletionParams) error
 	// A search's outcome; a later search of the same words replaces it.
 	SaveImageSearch(ctx context.Context, arg SaveImageSearchParams) error
 	// Replaces the whole override: the settings panel always sends every field,
@@ -1097,6 +1126,7 @@ type Querier interface {
 	// owner is the only filter there is: nobody else's rows can be reached from here.
 	SoftDeleteAllConversations(ctx context.Context, userID *uuid.UUID) (int64, error)
 	SoftDeleteConversation(ctx context.Context, arg SoftDeleteConversationParams) (int64, error)
+	StartTaskDispatch(ctx context.Context, arg StartTaskDispatchParams) (int64, error)
 	// Whether a sub-agent's conversation was launched by a research run: it is
 	// then a researcher.
 	SubagentLaunchedByResearch(ctx context.Context, id uuid.UUID) (bool, error)
@@ -1125,10 +1155,8 @@ type Querier interface {
 	// A ceremony's challenge, once: taken whether or not the answer is good, so
 	// an answer cannot be tried twice. Only one younger than five minutes.
 	TakeWebAuthnChallenge(ctx context.Context, arg TakeWebAuthnChallengeParams) (TakeWebAuthnChallengeRow, error)
-	// Why a turn started nothing. `pause` stops the task: a prompt content
-	// moderation refuses would be refused every time.
-	TaskFailed(ctx context.Context, arg TaskFailedParams) error
-	TaskStarted(ctx context.Context, arg TaskStartedParams) error
+	// A manual run does not settle a scheduled turn.
+	TaskStarted(ctx context.Context, arg TaskStartedParams) (int64, error)
 	// What decides whether a run is offered the task tool, and the times it reads:
 	// the conversation's owner, outside a temporary conversation.
 	TaskToolContext(ctx context.Context, arg TaskToolContextParams) (TaskToolContextRow, error)

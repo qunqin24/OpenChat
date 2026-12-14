@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/qunqin24/openchat/apps/server/internal/agent"
 	"github.com/qunqin24/openchat/apps/server/internal/auth"
@@ -168,17 +169,28 @@ func beginning(text string, limit int) string {
 	return text[:limit]
 }
 
-// DeleteFile removes a file from the library: its row, then its bytes. The
-// message it came with still names it in its parts, which is what shows it as
-// deleted (removedAttachments) and tells a model it is gone.
+// DeleteFile removes a file from the library: its row, then its bytes queued
+// for asynchronous deletion. The message it came with still names it in its
+// parts, which is what shows it as deleted (removedAttachments) and tells a
+// model it is gone.
 func (s *Server) DeleteFile(w http.ResponseWriter, r *http.Request, fileId FileId) {
-	user := auth.MustUser(r.Context())
-	gone, err := s.q.DeleteLibraryFile(r.Context(), sqlc.DeleteLibraryFileParams{ID: fileId, UserID: &user.ID})
+	ctx := r.Context()
+	user := auth.MustUser(ctx)
+	var gone sqlc.DeleteLibraryFileRow
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		var err error
+		gone, err = q.DeleteLibraryFile(ctx, sqlc.DeleteLibraryFileParams{ID: fileId, UserID: &user.ID})
+		if err != nil {
+			return err
+		}
+		return s.enqueueFileDeletions(ctx, q, []string{gone.StorageKey})
+	})
 	if err != nil {
 		httpx.Fail(w, r, dbErr(err))
 		return
 	}
-	s.removeFiles(r.Context(), []string{gone.StorageKey})
+	s.wakeFileDeleter()
 	// A page showing the conversation fetches it again, and finds the file
 	// gone from its message.
 	s.runner.Hub().Publish(gone.ConversationID, agent.Batch{Events: []agent.Event{agent.TranscriptChanged{}}})

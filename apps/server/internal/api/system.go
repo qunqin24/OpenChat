@@ -73,75 +73,153 @@ func (s *Server) GetSystemSettings(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, settings)
 }
 
+// settingBag holds a batch of app_settings rows fetched in a single query.
+type settingBag map[string][]byte
+
+func loadSettingBag(ctx context.Context, q *sqlc.Queries, keys ...string) (settingBag, error) {
+	rows, err := q.GetSettings(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	bag := make(settingBag, len(rows))
+	for _, row := range rows {
+		bag[row.Key] = row.Value
+	}
+	return bag, nil
+}
+
+func (b settingBag) boolOr(key string, unset bool) (bool, error) {
+	raw, ok := b[key]
+	if !ok {
+		return unset, nil
+	}
+	var value bool
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return false, err
+	}
+	return value, nil
+}
+
+func (b settingBag) intOr(key string, unset int) (int, error) {
+	raw, ok := b[key]
+	if !ok {
+		return unset, nil
+	}
+	var value int
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return unset, err
+	}
+	return value, nil
+}
+
+func (b settingBag) stringVal(key string) (string, error) {
+	raw, ok := b[key]
+	if !ok {
+		return "", nil
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", err
+	}
+	return value, nil
+}
+
+var systemSettingKeys = []string{
+	settingGenerativeUI,
+	settingAskUser,
+	settingCompressContext,
+	memory.SettingEnabled,
+	memory.SettingChatHistory,
+	skills.SettingEnabled,
+	skills.SettingPersonal,
+	settingDeepResearch,
+	settingResearchMonthly,
+	settingAvatarUploads,
+	settingScheduledTasks,
+	settingRequestTraces,
+	settingTaskModel,
+	settingMaxRuns,
+	settingAllowRegistration,
+	settingRegistrationApproval,
+	settingDeletedRetentionDays,
+	settingUnsentUploadHours,
+	settingOrphanFileHours,
+	settingAuditLogRetentionDays,
+}
+
 func (s *Server) systemSettings(ctx context.Context) (SystemSettings, error) {
 	// Read the live level rather than the column: they agree, and if they ever
 	// disagree the one that matters is the one actually filtering log lines.
 	settings := SystemSettings{DebugLogging: logging.Debug()}
-	generativeUI, err := boolSetting(ctx, s.q, settingGenerativeUI)
+	bag, err := loadSettingBag(ctx, s.q, systemSettingKeys...)
 	if err != nil {
 		return settings, err
 	}
-	settings.GenerativeUi = generativeUI
-	if settings.AskUser, err = boolSettingOr(ctx, s.q, settingAskUser, true); err != nil {
+	if settings.GenerativeUi, err = bag.boolOr(settingGenerativeUI, false); err != nil {
 		return settings, err
 	}
-	if settings.CompressContext, err = boolSettingOr(ctx, s.q, settingCompressContext, true); err != nil {
+	if settings.AskUser, err = bag.boolOr(settingAskUser, true); err != nil {
 		return settings, err
 	}
-	if settings.Memory, err = boolSettingOr(ctx, s.q, memory.SettingEnabled, true); err != nil {
+	if settings.CompressContext, err = bag.boolOr(settingCompressContext, true); err != nil {
 		return settings, err
 	}
-	if settings.ChatHistory, err = boolSettingOr(ctx, s.q, memory.SettingChatHistory, true); err != nil {
+	if settings.Memory, err = bag.boolOr(memory.SettingEnabled, true); err != nil {
 		return settings, err
 	}
-	if settings.Skills, err = boolSettingOr(ctx, s.q, skills.SettingEnabled, true); err != nil {
+	if settings.ChatHistory, err = bag.boolOr(memory.SettingChatHistory, true); err != nil {
 		return settings, err
 	}
-	if settings.PersonalSkills, err = boolSettingOr(ctx, s.q, skills.SettingPersonal, true); err != nil {
+	if settings.Skills, err = bag.boolOr(skills.SettingEnabled, true); err != nil {
 		return settings, err
 	}
-	if settings.DeepResearch, err = boolSettingOr(ctx, s.q, settingDeepResearch, true); err != nil {
+	if settings.PersonalSkills, err = bag.boolOr(skills.SettingPersonal, true); err != nil {
 		return settings, err
 	}
-	if settings.DeepResearchMonthly, err = intSettingOr(ctx, s.q, settingResearchMonthly, defaultResearchMonthly); err != nil {
+	if settings.DeepResearch, err = bag.boolOr(settingDeepResearch, true); err != nil {
 		return settings, err
 	}
-	if settings.AvatarUploads, err = boolSettingOr(ctx, s.q, settingAvatarUploads, false); err != nil {
+	if settings.DeepResearchMonthly, err = bag.intOr(settingResearchMonthly, defaultResearchMonthly); err != nil {
 		return settings, err
 	}
-	if settings.ScheduledTasks, err = boolSettingOr(ctx, s.q, settingScheduledTasks, true); err != nil {
+	if settings.AvatarUploads, err = bag.boolOr(settingAvatarUploads, false); err != nil {
 		return settings, err
 	}
-	if settings.RequestTraces, err = boolSettingOr(ctx, s.q, settingRequestTraces, false); err != nil {
+	if settings.ScheduledTasks, err = bag.boolOr(settingScheduledTasks, true); err != nil {
 		return settings, err
 	}
-	if settings.TaskModel, err = stringSetting(ctx, s.q, settingTaskModel); err != nil {
+	if settings.RequestTraces, err = bag.boolOr(settingRequestTraces, false); err != nil {
 		return settings, err
 	}
-	if settings.MaxConcurrentRuns, err = intSettingOr(ctx, s.q, settingMaxRuns, defaultMaxRuns); err != nil {
+	if settings.TaskModel, err = bag.stringVal(settingTaskModel); err != nil {
 		return settings, err
 	}
-	switches, err := s.signupSwitches(ctx)
-	if err != nil {
+	if settings.MaxConcurrentRuns, err = bag.intOr(settingMaxRuns, defaultMaxRuns); err != nil {
 		return settings, err
 	}
-	settings.AllowRegistration = switches.open
-	settings.RegistrationApproval = switches.approval
-	keep := retentionOf(ctx, s.q)
+	if settings.AllowRegistration, err = bag.boolOr(settingAllowRegistration, true); err != nil {
+		return settings, err
+	}
+	if settings.RegistrationApproval, err = bag.boolOr(settingRegistrationApproval, true); err != nil {
+		return settings, err
+	}
+	keep := retentionFromBag(ctx, bag)
 	settings.DeletedRetentionDays = int(keep.deleted / (24 * time.Hour))
 	settings.UnsentUploadHours = int(keep.unsentUploads / time.Hour)
 	settings.OrphanFileHours = int(keep.orphanFiles / time.Hour)
+	settings.AuditLogRetentionDays = int(keep.auditLogs / (24 * time.Hour))
 	return settings, nil
 }
 
 func (s *Server) UpdateSystemSettings(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	var body UpdateSystemSettingsRequest
 	if err := httpx.DecodeJSON(r, &body); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
 
-	// Nothing is saved if the run limit is out of range.
+	// Validate everything before writing so a bad field never leaves partial updates.
 	if err := validRunLimit(body.MaxConcurrentRuns); err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -151,8 +229,6 @@ func (s *Server) UpdateSystemSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The periods are checked together before anything is saved, so a form
-	// that sends all three with one out of range changes none of them.
 	periods := []struct {
 		value    *int
 		key      string
@@ -161,6 +237,7 @@ func (s *Server) UpdateSystemSettings(w http.ResponseWriter, r *http.Request) {
 		{body.DeletedRetentionDays, settingDeletedRetentionDays, minRetentionDays, maxRetentionDays},
 		{body.UnsentUploadHours, settingUnsentUploadHours, minCleanupHours, maxCleanupHours},
 		{body.OrphanFileHours, settingOrphanFileHours, minCleanupHours, maxCleanupHours},
+		{body.AuditLogRetentionDays, settingAuditLogRetentionDays, 0, maxRetentionDays},
 	}
 	for _, p := range periods {
 		if p.value != nil && (*p.value < p.min || *p.value > p.max) {
@@ -169,99 +246,60 @@ func (s *Server) UpdateSystemSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+
+	var taskModel *string
+	if body.TaskModel != nil {
+		task := strings.TrimSpace(*body.TaskModel)
+		// Only a model something can answer with; empty is each
+		// conversation's own, and always available.
+		if task != "" {
+			// Whether it can be answered with, not whether it has money left:
+			// at its cap the titles fall back to the conversation's model, and
+			// the operator may be topping the cap up next.
+			if _, _, err := s.pickChannel(ctx, task, asker{staff: true, admin: true, ignoreCap: true}); err != nil {
+				httpx.Fail(w, r, err)
+				return
+			}
+		}
+		taskModel = &task
+	}
+
+	type pendingWrite struct {
+		key   string
+		value []byte
+		log   string
+		field string
+		shown any
+	}
+	var writes []pendingWrite
+	addWrite := func(key string, raw any, logMsg, field string, shown any) {
+		b, _ := json.Marshal(raw)
+		writes = append(writes, pendingWrite{key: key, value: b, log: logMsg, field: field, shown: shown})
+	}
+
 	for _, p := range periods {
-		if p.value == nil {
-			continue
+		if p.value != nil {
+			addWrite(p.key, *p.value, "cleanup period changed", "value", *p.value)
 		}
-		value, _ := json.Marshal(*p.value)
-		if err := s.q.SetSetting(r.Context(), sqlc.SetSettingParams{Key: p.key, Value: value}); err != nil {
-			httpx.Fail(w, r, err)
-			return
-		}
-		slog.InfoContext(r.Context(), "cleanup period changed",
-			"setting", p.key, "value", *p.value, "actor", auth.MustUser(r.Context()).Email)
 	}
-
-	if body.DebugLogging != nil {
-		value, err := json.Marshal(*body.DebugLogging)
-		if err != nil {
-			httpx.Fail(w, r, err)
-			return
+	for _, b := range []struct {
+		key   string
+		value *bool
+		log   string
+	}{
+		{settingDebugLogging, body.DebugLogging, "debug logging changed"},
+		{settingGenerativeUI, body.GenerativeUi, "generative ui changed"},
+		{settingAskUser, body.AskUser, "ask_user changed"},
+		{settingCompressContext, body.CompressContext, "context compression changed"},
+		{settingAvatarUploads, body.AvatarUploads, "avatar uploads changed"},
+		{settingRequestTraces, body.RequestTraces, "request traces changed"},
+		{settingScheduledTasks, body.ScheduledTasks, "scheduled tasks changed"},
+		{memory.SettingEnabled, body.Memory, "memory changed"},
+	} {
+		if b.value != nil {
+			addWrite(b.key, *b.value, b.log, "enabled", *b.value)
 		}
-		// Persisted before applied: a switch that took effect but was not saved
-		// would come back off after a restart, with nothing to explain why.
-		if err := s.q.SetSetting(r.Context(), sqlc.SetSettingParams{Key: settingDebugLogging, Value: value}); err != nil {
-			httpx.Fail(w, r, err)
-			return
-		}
-		logging.SetDebug(*body.DebugLogging)
-
-		// Logged at Info so the line survives switching debug back off, which is
-		// the case where you most want to know when it happened.
-		slog.InfoContext(r.Context(), "debug logging changed",
-			"enabled", *body.DebugLogging, "actor", auth.MustUser(r.Context()).Email)
 	}
-
-	if body.GenerativeUi != nil {
-		value, _ := json.Marshal(*body.GenerativeUi)
-		if err := s.q.SetSetting(r.Context(), sqlc.SetSettingParams{Key: settingGenerativeUI, Value: value}); err != nil {
-			httpx.Fail(w, r, err)
-			return
-		}
-		slog.InfoContext(r.Context(), "generative ui changed",
-			"enabled", *body.GenerativeUi, "actor", auth.MustUser(r.Context()).Email)
-	}
-
-	if body.AskUser != nil {
-		value, _ := json.Marshal(*body.AskUser)
-		if err := s.q.SetSetting(r.Context(), sqlc.SetSettingParams{Key: settingAskUser, Value: value}); err != nil {
-			httpx.Fail(w, r, err)
-			return
-		}
-		slog.InfoContext(r.Context(), "ask_user changed",
-			"enabled", *body.AskUser, "actor", auth.MustUser(r.Context()).Email)
-	}
-
-	if body.CompressContext != nil {
-		value, _ := json.Marshal(*body.CompressContext)
-		if err := s.q.SetSetting(r.Context(), sqlc.SetSettingParams{Key: settingCompressContext, Value: value}); err != nil {
-			httpx.Fail(w, r, err)
-			return
-		}
-		slog.InfoContext(r.Context(), "context compression changed",
-			"enabled", *body.CompressContext, "actor", auth.MustUser(r.Context()).Email)
-	}
-
-	if body.AvatarUploads != nil {
-		value, _ := json.Marshal(*body.AvatarUploads)
-		if err := s.q.SetSetting(r.Context(), sqlc.SetSettingParams{Key: settingAvatarUploads, Value: value}); err != nil {
-			httpx.Fail(w, r, err)
-			return
-		}
-		slog.InfoContext(r.Context(), "avatar uploads changed",
-			"enabled", *body.AvatarUploads, "actor", auth.MustUser(r.Context()).Email)
-	}
-
-	if body.RequestTraces != nil {
-		value, _ := json.Marshal(*body.RequestTraces)
-		if err := s.q.SetSetting(r.Context(), sqlc.SetSettingParams{Key: settingRequestTraces, Value: value}); err != nil {
-			httpx.Fail(w, r, err)
-			return
-		}
-		slog.InfoContext(r.Context(), "request traces changed",
-			"enabled", *body.RequestTraces, "actor", auth.MustUser(r.Context()).Email)
-	}
-
-	if body.ScheduledTasks != nil {
-		value, _ := json.Marshal(*body.ScheduledTasks)
-		if err := s.q.SetSetting(r.Context(), sqlc.SetSettingParams{Key: settingScheduledTasks, Value: value}); err != nil {
-			httpx.Fail(w, r, err)
-			return
-		}
-		slog.InfoContext(r.Context(), "scheduled tasks changed",
-			"enabled", *body.ScheduledTasks, "actor", auth.MustUser(r.Context()).Email)
-	}
-
 	for _, g := range []struct {
 		key   string
 		value any
@@ -276,63 +314,50 @@ func (s *Server) UpdateSystemSettings(w http.ResponseWriter, r *http.Request) {
 		{settingDeepResearch, body.DeepResearch, "deep research changed"},
 		{settingResearchMonthly, body.DeepResearchMonthly, "deep research monthly limit changed"},
 	} {
-		var (
-			value []byte
-			shown any
-		)
 		switch v := g.value.(type) {
 		case *bool:
-			if v == nil {
-				continue
+			if v != nil {
+				addWrite(g.key, *v, g.log, "value", *v)
 			}
-			value, _ = json.Marshal(*v)
-			shown = *v
 		case *int:
-			if v == nil {
-				continue
-			}
-			value, _ = json.Marshal(*v)
-			shown = *v
-		}
-		if err := s.q.SetSetting(r.Context(), sqlc.SetSettingParams{Key: g.key, Value: value}); err != nil {
-			httpx.Fail(w, r, err)
-			return
-		}
-		slog.InfoContext(r.Context(), g.log, "value", shown, "actor", auth.MustUser(r.Context()).Email)
-	}
-
-	if body.Memory != nil {
-		value, _ := json.Marshal(*body.Memory)
-		if err := s.q.SetSetting(r.Context(), sqlc.SetSettingParams{Key: memory.SettingEnabled, Value: value}); err != nil {
-			httpx.Fail(w, r, err)
-			return
-		}
-		slog.InfoContext(r.Context(), "memory changed",
-			"enabled", *body.Memory, "actor", auth.MustUser(r.Context()).Email)
-	}
-
-	if body.TaskModel != nil {
-		task := strings.TrimSpace(*body.TaskModel)
-		// Only a model something can answer with; empty is each
-		// conversation's own, and always available.
-		if task != "" {
-			// Whether it can be answered with, not whether it has money left:
-			// at its cap the titles fall back to the conversation's model, and
-			// the operator may be topping the cap up next.
-			if _, _, err := s.pickChannel(r.Context(), task, asker{staff: true, admin: true, ignoreCap: true}); err != nil {
-				httpx.Fail(w, r, err)
-				return
+			if v != nil {
+				addWrite(g.key, *v, g.log, "value", *v)
 			}
 		}
-		value, _ := json.Marshal(task)
-		if err := s.q.SetSetting(r.Context(), sqlc.SetSettingParams{Key: settingTaskModel, Value: value}); err != nil {
+	}
+	if taskModel != nil {
+		addWrite(settingTaskModel, *taskModel, "task model changed", "model", *taskModel)
+	}
+
+	if len(writes) > 0 {
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			q := s.q.WithTx(tx)
+			for _, w := range writes {
+				if err := q.SetSetting(ctx, sqlc.SetSettingParams{Key: w.key, Value: w.value}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
 			httpx.Fail(w, r, err)
 			return
 		}
-		slog.InfoContext(r.Context(), "task model changed", "model", task, "actor", auth.MustUser(r.Context()).Email)
+		// Apply live log-level switch only after persistence commits.
+		if body.DebugLogging != nil {
+			logging.SetDebug(*body.DebugLogging)
+		}
+		actor := auth.MustUser(ctx).Email
+		for _, wr := range writes {
+			if wr.log == "cleanup period changed" {
+				slog.InfoContext(ctx, wr.log, "setting", wr.key, wr.field, wr.shown, "actor", actor)
+			} else {
+				slog.InfoContext(ctx, wr.log, wr.field, wr.shown, "actor", actor)
+			}
+		}
 	}
 
-	settings, err := s.systemSettings(r.Context())
+	settings, err := s.systemSettings(ctx)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return

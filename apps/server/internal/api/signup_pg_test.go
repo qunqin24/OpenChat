@@ -54,9 +54,10 @@ func newSignupHarness(t *testing.T) *signupHarness {
 			t.Fatal(err)
 		}
 	}
-	server := &Server{cfg: &config.Config{}, pool: pool, q: q}
+	cfg := &config.Config{TrustedProxies: []string{"127.0.0.1/32"}}
+	server := &Server{cfg: cfg, pool: pool, q: q}
 	return &signupHarness{t: t, pool: pool, q: q, server: server,
-		handler: NewRouter(&config.Config{}, server, auth.NewMiddleware(q))}
+		handler: NewRouter(cfg, server, auth.NewMiddleware(q))}
 }
 
 func (h *signupHarness) set(key string, value bool) {
@@ -85,6 +86,7 @@ func (h *signupHarness) call(method, path string, body any, ip string, session *
 	req := httptest.NewRequest(method, "/api/v1"+path, &reader)
 	req.Header.Set("Content-Type", "application/json")
 	if ip != "" {
+		req.RemoteAddr = "127.0.0.1:12345"
 		req.Header.Set("X-Forwarded-For", ip)
 	}
 	if session != nil {

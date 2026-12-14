@@ -217,7 +217,7 @@ WHERE m.provider_id = sqlc.arg('provider_id')
 -- Fetched for one page of models rather than joined into the list, because a
 -- model with three channels would otherwise appear three times and break both
 -- the paging and the count.
-SELECT cm.model_id, c.id, c.name, c.enabled
+SELECT cm.model_id, c.id, c.name, c.enabled, c.type, c.api_format
 FROM channel_models cm
          JOIN channels c ON c.id = cm.channel_id
 WHERE cm.model_id = ANY (sqlc.arg('model_ids')::text[])

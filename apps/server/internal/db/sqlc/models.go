@@ -577,6 +577,7 @@ type ModelOverride struct {
 	CapacitySince       pgtype.Timestamptz `json:"capacity_since"`
 	ImagePrice          pgtype.Numeric     `json:"image_price"`
 	AudioPrice          pgtype.Numeric     `json:"audio_price"`
+	NativeSearchTool    *string            `json:"native_search_tool"`
 }
 
 type ModerationEvent struct {
@@ -600,6 +601,16 @@ type Passkey struct {
 	Name         string             `json:"name"`
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 	LastUsedAt   pgtype.Timestamptz `json:"last_used_at"`
+}
+
+type PendingFileDeletion struct {
+	ID              int64              `json:"id"`
+	StorageKey      string             `json:"storage_key"`
+	Attempts        int32              `json:"attempts"`
+	NextAttemptAt   pgtype.Timestamptz `json:"next_attempt_at"`
+	LastError       *string            `json:"last_error"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	StorageLocation string             `json:"storage_location"`
 }
 
 type Picture struct {
@@ -769,25 +780,38 @@ type RunDocumentNote struct {
 }
 
 type ScheduledTask struct {
-	ID             uuid.UUID          `json:"id"`
-	UserID         uuid.UUID          `json:"user_id"`
-	ConversationID uuid.UUID          `json:"conversation_id"`
-	Title          string             `json:"title"`
-	Prompt         string             `json:"prompt"`
-	PromptChecked  *string            `json:"prompt_checked"`
-	Kind           string             `json:"kind"`
-	RunAt          pgtype.Timestamptz `json:"run_at"`
-	MinuteOfDay    *int32             `json:"minute_of_day"`
-	Weekdays       []int16            `json:"weekdays"`
-	MonthDay       *int16             `json:"month_day"`
-	TimeZone       string             `json:"time_zone"`
-	Enabled        bool               `json:"enabled"`
-	NextRunAt      pgtype.Timestamptz `json:"next_run_at"`
-	LastRunAt      pgtype.Timestamptz `json:"last_run_at"`
-	LastRunID      *uuid.UUID         `json:"last_run_id"`
-	LastError      *string            `json:"last_error"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	ID                uuid.UUID          `json:"id"`
+	UserID            uuid.UUID          `json:"user_id"`
+	ConversationID    uuid.UUID          `json:"conversation_id"`
+	Title             string             `json:"title"`
+	Prompt            string             `json:"prompt"`
+	PromptChecked     *string            `json:"prompt_checked"`
+	Kind              string             `json:"kind"`
+	RunAt             pgtype.Timestamptz `json:"run_at"`
+	MinuteOfDay       *int32             `json:"minute_of_day"`
+	Weekdays          []int16            `json:"weekdays"`
+	MonthDay          *int16             `json:"month_day"`
+	TimeZone          string             `json:"time_zone"`
+	Enabled           bool               `json:"enabled"`
+	NextRunAt         pgtype.Timestamptz `json:"next_run_at"`
+	LastRunAt         pgtype.Timestamptz `json:"last_run_at"`
+	LastRunID         *uuid.UUID         `json:"last_run_id"`
+	LastError         *string            `json:"last_error"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	PendingDispatchID *uuid.UUID         `json:"pending_dispatch_id"`
+}
+
+type ScheduledTaskDispatch struct {
+	ID           uuid.UUID          `json:"id"`
+	TaskID       uuid.UUID          `json:"task_id"`
+	ScheduledFor pgtype.Timestamptz `json:"scheduled_for"`
+	Status       string             `json:"status"`
+	LeaseUntil   pgtype.Timestamptz `json:"lease_until"`
+	RunID        *uuid.UUID         `json:"run_id"`
+	LastError    *string            `json:"last_error"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
 
 type SearchCache struct {

@@ -29,7 +29,7 @@ func NewRouter(cfg *config.Config, s *Server, mw *auth.Middleware) http.Handler 
 
 	r.Use(httpx.RequestID)
 	r.Use(buildHeader(webui.BuildID()))
-	r.Use(middleware.RealIP)
+	r.Use(httpx.RealIP(cfg.TrustedProxies))
 	r.Use(middleware.Recoverer)
 	r.Use(httpx.RequestLogger)
 	// No global timeout: the conversation event stream (GET .../events) stays
@@ -197,6 +197,7 @@ func NewRouter(cfg *config.Config, s *Server, mw *auth.Middleware) http.Handler 
 				r.Use(mw.RequireAdmin)
 
 				r.Get("/admin/dashboard", wrapper.GetAdminDashboard)
+				r.Get("/admin/metrics", s.GetAdminMetrics)
 				// The model marketplace's recent tab (model_health.go).
 				r.Get("/admin/models/health", wrapper.GetModelHealth)
 				// The 轨迹 view: the administrator's own conversations only
@@ -302,8 +303,10 @@ func NewRouter(cfg *config.Config, s *Server, mw *auth.Middleware) http.Handler 
 		})
 	})
 
-	// Unversioned probe for load balancers and container health checks.
+	// Unversioned probes for load balancers and container orchestrators.
 	r.Get("/healthz", s.GetHealth)
+	r.Get("/livez", s.GetLivez)
+	r.Get("/readyz", s.GetReadyz)
 
 	// The Android app's Digital Asset Links: which apps may use this site's
 	// passkeys. Public on purpose - Android fetches it with no session, at

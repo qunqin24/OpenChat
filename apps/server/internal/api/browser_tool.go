@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/qunqin24/openchat/apps/server/internal/agent"
+	"github.com/qunqin24/openchat/apps/server/internal/approvals"
 	"github.com/qunqin24/openchat/apps/server/internal/browser"
 	"github.com/qunqin24/openchat/apps/server/internal/db/sqlc"
 	"github.com/qunqin24/openchat/apps/server/internal/llm"
@@ -530,9 +531,8 @@ func (b *browserRun) check(args browserArgs, action string) error {
 		record("failed")
 		return err
 	}
-	answer := make(chan string, 1)
-	b.s.pluginWaits.Store(row.ID, answer)
-	defer b.s.pluginWaits.Delete(row.ID)
+	waiter := b.s.approvals.Register(row.ID)
+	defer waiter.Close()
 
 	id := row.ID
 	b.progress.Status = BrowserProgressStatusWaiting
@@ -540,23 +540,22 @@ func (b *browserRun) check(args browserArgs, action string) error {
 	b.progress.Url = &address
 	b.report()
 
-	timer := time.NewTimer(confirmWait)
-	defer timer.Stop()
-	select {
-	case decision := <-answer:
+	decision, outcome := waiter.Wait(ctx, confirmWait)
+	switch outcome {
+	case approvals.OutcomeAnswered:
 		b.progress.Status, b.progress.ConfirmationId = BrowserProgressStatusRunning, nil
 		b.report()
-		if decision == "deny" {
+		if decision == approvals.DecisionDeny {
 			record("denied")
 			return errBrowserDenied
 		}
 		record("allowed")
 		return nil
-	case <-timer.C:
+	case approvals.OutcomeTimedOut:
 		_ = b.s.q.ExpirePluginConfirmation(context.WithoutCancel(ctx), row.ID)
 		record("no_answer")
 		return agent.Errorf("The user did not answer whether to allow this action; it was not done.")
-	case <-ctx.Done():
+	default:
 		_ = b.s.q.ExpirePluginConfirmation(context.WithoutCancel(ctx), row.ID)
 		record("cancelled")
 		return ctx.Err()

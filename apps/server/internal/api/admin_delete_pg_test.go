@@ -93,6 +93,9 @@ func TestDeleteUser(t *testing.T) {
 		if users != 0 || convs != 0 || files != 0 {
 			t.Errorf("left: users %d, conversations %d, attachments %d", users, convs, files)
 		}
+		if drained := server.DrainFileDeletions(ctx); drained < 1 {
+			t.Errorf("expected stored file to be queued and drained, got %d", drained)
+		}
 		if _, err := blobs.Read(ctx, file.StorageKey, 100); err == nil {
 			t.Error("the stored file is still there")
 		}

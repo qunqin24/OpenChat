@@ -154,6 +154,9 @@ func (s *Server) RegenerateAnswer(w http.ResponseWriter, r *http.Request, conver
 		if err != nil {
 			return err
 		}
+		if err := s.enqueueFileDeletions(ctx, q, keys); err != nil {
+			return err
+		}
 		run, err = createRun(ctx, q, conv, user.ID, input.ID, requestID, choice)
 		return err
 	})
@@ -162,7 +165,9 @@ func (s *Server) RegenerateAnswer(w http.ResponseWriter, r *http.Request, conver
 		return
 	}
 	s.cancelGoneRuns(context.WithoutCancel(ctx), subagents)
-	s.removeFiles(context.WithoutCancel(ctx), keys)
+	if len(keys) > 0 {
+		s.wakeFileDeleter()
+	}
 	// Other tabs hold the answer that was just deleted.
 	s.startRun(conversationId, run, input, agent.TranscriptChanged{})
 	s.subagentsChanged(conversationId)
@@ -322,6 +327,9 @@ func (s *Server) EditMessage(w http.ResponseWriter, r *http.Request, conversatio
 		if err != nil {
 			return err
 		}
+		if err := s.enqueueFileDeletions(ctx, q, keys); err != nil {
+			return err
+		}
 		run, err = createRun(ctx, q, conv, user.ID, input.ID, requestID, choice)
 		return err
 	})
@@ -329,8 +337,10 @@ func (s *Server) EditMessage(w http.ResponseWriter, r *http.Request, conversatio
 		s.failRun(w, r, conversationId, requestID, err)
 		return
 	}
-	// Rows are gone, so the files they named are wanted by nobody.
-	s.removeFiles(context.WithoutCancel(ctx), keys)
+	// Rows are gone, and their storage keys are queued for async deletion.
+	if len(keys) > 0 {
+		s.wakeFileDeleter()
+	}
 	s.cancelGoneRuns(context.WithoutCancel(ctx), subagents)
 	s.subagentsChanged(conversationId)
 	// Other tabs showing this conversation hold what was deleted; they are told

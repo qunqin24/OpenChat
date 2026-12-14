@@ -36,7 +36,7 @@ FROM scheduled_tasks t
          JOIN conversations c ON c.id = t.conversation_id
 WHERE t.user_id = sqlc.arg('user_id')
   AND t.enabled
-  AND t.next_run_at IS NOT NULL
+  AND (t.next_run_at IS NOT NULL OR t.pending_dispatch_id IS NOT NULL)
   AND c.deleted_at IS NULL;
 
 -- name: LockTaskOwner :exec
@@ -67,6 +67,7 @@ SET title          = sqlc.arg('title'),
     time_zone      = sqlc.arg('time_zone'),
     enabled        = sqlc.arg('enabled'),
     next_run_at    = sqlc.narg('next_run_at'),
+    pending_dispatch_id = sqlc.narg('pending_dispatch_id'),
     last_error     = CASE WHEN sqlc.arg('clear_error')::bool THEN NULL ELSE last_error END,
     updated_at     = now()
 WHERE id = sqlc.arg('id')
@@ -82,41 +83,96 @@ WHERE id = sqlc.arg('id')
 -- The scheduler's pick: tasks whose time has come, locked so that another
 -- server's pass skips them. The caller moves each one's next_run_at on in the
 -- same transaction, so it is taken once.
-SELECT *
-FROM scheduled_tasks
-WHERE enabled
-  AND next_run_at IS NOT NULL
-  AND next_run_at <= sqlc.arg('now')
-ORDER BY next_run_at
+SELECT t.*
+FROM scheduled_tasks t JOIN conversations c ON c.id = t.conversation_id
+WHERE t.enabled AND c.deleted_at IS NULL AND t.pending_dispatch_id IS NULL
+  AND t.next_run_at <= sqlc.arg('now')
+ORDER BY t.next_run_at, t.id
 LIMIT sqlc.arg('row_limit')
-    FOR UPDATE SKIP LOCKED;
+    FOR UPDATE OF t SKIP LOCKED;
 
 -- name: AdvanceTask :exec
--- A due task's turn is taken: when it runs next (NULL: a one-off that has now
--- had its turn). The run it starts, or why none, is recorded after.
 UPDATE scheduled_tasks
 SET next_run_at = sqlc.narg('next_run_at'),
-    last_run_at = sqlc.arg('ran_at'),
-    updated_at  = now()
+    pending_dispatch_id = sqlc.narg('pending_dispatch_id'),
+    last_error = CASE WHEN sqlc.arg('missed')::boolean THEN 'missed' ELSE last_error END,
+    updated_at = now()
 WHERE id = sqlc.arg('id');
 
--- name: TaskStarted :exec
+-- name: TaskStarted :execrows
+-- A manual run does not settle a scheduled turn.
 UPDATE scheduled_tasks
-SET last_run_at = now(),
-    last_run_id = sqlc.arg('run_id'),
-    last_error  = NULL,
-    updated_at  = now()
+SET last_run_at = now(), last_run_id = sqlc.arg('run_id'), last_error = NULL,
+    pending_dispatch_id = CASE WHEN sqlc.arg('scheduled')::boolean THEN NULL ELSE pending_dispatch_id END,
+    updated_at = now()
 WHERE id = sqlc.arg('id');
 
--- name: TaskFailed :exec
--- Why a turn started nothing. `pause` stops the task: a prompt content
--- moderation refuses would be refused every time.
-UPDATE scheduled_tasks
-SET last_error  = sqlc.arg('last_error'),
-    enabled     = enabled AND NOT sqlc.arg('pause')::bool,
-    next_run_at = CASE WHEN sqlc.arg('pause')::bool THEN NULL ELSE next_run_at END,
-    updated_at  = now()
-WHERE id = sqlc.arg('id');
+-- name: CreateTaskDispatch :one
+-- A cancelled turn may be scheduled again at exactly the same time. Give
+-- it a fresh id so an old worker can never settle the new turn.
+INSERT INTO scheduled_task_dispatches (task_id, scheduled_for, lease_until)
+VALUES (sqlc.arg('task_id'), sqlc.arg('scheduled_for'), sqlc.narg('lease_until'))
+ON CONFLICT (task_id, scheduled_for) DO UPDATE
+SET id = EXCLUDED.id, status = 'pending', lease_until = EXCLUDED.lease_until,
+    created_at = now(), updated_at = now()
+WHERE scheduled_task_dispatches.status = 'cancelled'
+RETURNING id;
+
+-- name: ClaimPendingTaskDispatches :many
+WITH picked AS (
+    SELECT d.id
+    FROM scheduled_task_dispatches d
+    WHERE d.status = 'pending'
+      AND (d.lease_until IS NULL OR d.lease_until <= sqlc.arg('now'))
+    ORDER BY d.scheduled_for, d.created_at
+    LIMIT sqlc.arg('row_limit')
+        FOR UPDATE SKIP LOCKED
+),
+leased AS (
+    UPDATE scheduled_task_dispatches d
+    SET lease_until = sqlc.arg('lease_until'), updated_at = now()
+    FROM picked
+    WHERE d.id = picked.id
+    RETURNING d.id, d.scheduled_for
+)
+SELECT l.scheduled_for, sqlc.embed(t)
+FROM leased l JOIN scheduled_tasks t ON t.pending_dispatch_id = l.id
+ORDER BY l.scheduled_for;
+
+-- name: StartTaskDispatch :execrows
+UPDATE scheduled_task_dispatches
+SET status = 'started', run_id = sqlc.arg('run_id'), updated_at = now()
+WHERE id = sqlc.arg('id') AND task_id = sqlc.arg('task_id') AND status = 'pending';
+
+-- name: CancelPendingTaskDispatches :exec
+UPDATE scheduled_task_dispatches SET status = 'cancelled', updated_at = now()
+WHERE task_id = sqlc.arg('task_id') AND status = 'pending';
+
+-- name: FinishUnstartedTask :exec
+-- Lock the task before the dispatch, matching the success and edit paths.
+-- Losing ownership (edit, pause, deletion, another worker) makes both
+-- updates no-ops. A NULL reason represents cancellation.
+WITH owned AS (
+    SELECT t.id, t.pending_dispatch_id
+    FROM scheduled_tasks t
+    WHERE t.id = sqlc.arg('task_id') AND t.pending_dispatch_id = sqlc.arg('dispatch_id')::uuid
+    FOR UPDATE OF t
+), settled AS (
+    UPDATE scheduled_task_dispatches d
+    SET status = CASE WHEN sqlc.narg('reason')::text IS NULL THEN 'cancelled' ELSE 'failed' END,
+        last_error = sqlc.narg('reason'), updated_at = now()
+    FROM owned
+    WHERE d.task_id = owned.id AND d.id = owned.pending_dispatch_id AND d.status = 'pending'
+    RETURNING d.task_id, d.id
+)
+UPDATE scheduled_tasks t
+SET pending_dispatch_id = NULL,
+    last_error = COALESCE(sqlc.narg('reason')::text, t.last_error),
+    enabled = t.enabled AND NOT sqlc.arg('pause')::boolean,
+    next_run_at = CASE WHEN sqlc.arg('pause')::boolean THEN NULL ELSE t.next_run_at END,
+    updated_at = now()
+FROM settled
+WHERE t.id = settled.task_id AND t.pending_dispatch_id = settled.id;
 
 -- name: SetTaskPromptChecked :exec
 UPDATE scheduled_tasks

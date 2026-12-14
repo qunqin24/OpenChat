@@ -19,6 +19,7 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"github.com/qunqin24/openchat/apps/server/internal/agent"
+	"github.com/qunqin24/openchat/apps/server/internal/approvals"
 	"github.com/qunqin24/openchat/apps/server/internal/auth"
 	"github.com/qunqin24/openchat/apps/server/internal/codemode"
 	"github.com/qunqin24/openchat/apps/server/internal/db/sqlc"
@@ -191,6 +192,11 @@ func (t pluginCodeTool) Execute(ctx context.Context, raw json.RawMessage) (agent
 		tools = append(tools, u.code())
 		host.known[u.code().Path()] = u
 	}
+	release, err := t.s.acquireCodemode(ctx)
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	defer release()
 	result := codemode.Run(ctx, args.Code, tools, host, codemode.Limits{})
 
 	details := host.progress()
@@ -625,9 +631,8 @@ func (h *pluginHost) confirm(ctx context.Context, t usableTool, call codemode.Ca
 		slog.WarnContext(ctx, "plugin confirmation", "error", err)
 		return false, "failed"
 	}
-	answer := make(chan string, 1)
-	h.s.pluginWaits.Store(row.ID, answer)
-	defer h.s.pluginWaits.Delete(row.ID)
+	waiter := h.s.approvals.Register(row.ID)
+	defer waiter.Close()
 
 	var arguments map[string]any
 	_ = json.Unmarshal(call.Input, &arguments)
@@ -640,11 +645,10 @@ func (h *pluginHost) confirm(ctx context.Context, t usableTool, call codemode.Ca
 	resume := codemode.Pause(ctx)
 	defer resume()
 
-	timer := time.NewTimer(confirmWait)
-	defer timer.Stop()
-	select {
-	case decision := <-answer:
-		allowed = decision != "deny"
+	decision, outcome := waiter.Wait(ctx, confirmWait)
+	switch outcome {
+	case approvals.OutcomeAnswered:
+		allowed = decision != approvals.DecisionDeny
 		h.set(t, call.Seq, func(p *PluginCallProgress) {
 			p.Status = PluginCallProgressStatusRunning
 			p.ConfirmationId = nil
@@ -653,10 +657,10 @@ func (h *pluginHost) confirm(ctx context.Context, t usableTool, call codemode.Ca
 			return true, ""
 		}
 		return false, "denied"
-	case <-timer.C:
+	case approvals.OutcomeTimedOut:
 		_ = h.s.q.ExpirePluginConfirmation(context.WithoutCancel(ctx), row.ID)
 		return false, "no_answer"
-	case <-ctx.Done():
+	default:
 		_ = h.s.q.ExpirePluginConfirmation(context.WithoutCancel(ctx), row.ID)
 		return false, "cancelled"
 	}
@@ -765,14 +769,14 @@ func (s *Server) AnswerPluginConfirmation(w http.ResponseWriter, r *http.Request
 		httpx.Fail(w, r, err)
 		return
 	}
-	decision := string(body.Decision)
-	if decision != "allow" && decision != "always" && decision != "deny" {
+	decision, ok := approvals.ParseDecision(string(body.Decision))
+	if !ok {
 		httpx.Fail(w, r, httpx.NewError(http.StatusBadRequest, "invalid_decision", "decision must be allow, always or deny"))
 		return
 	}
-	wait, waiting := s.pluginWaits.Load(confirmationId)
+	waiting := s.approvals.Has(confirmationId)
 	status := "allowed"
-	if decision == "deny" {
+	if decision == approvals.DecisionDeny {
 		status = "denied"
 	}
 	if !waiting {
@@ -793,7 +797,7 @@ func (s *Server) AnswerPluginConfirmation(w http.ResponseWriter, r *http.Request
 		httpx.Fail(w, r, errConfirmationGone)
 		return
 	}
-	if decision == "always" {
+	if decision == approvals.DecisionAlways {
 		// A browser action's "always" is for its site (browser_tool.go).
 		var err error
 		if row.PluginID != nil {
@@ -805,10 +809,7 @@ func (s *Server) AnswerPluginConfirmation(w http.ResponseWriter, r *http.Request
 			slog.WarnContext(ctx, "grant after confirmation", "error", err)
 		}
 	}
-	select {
-	case wait.(chan string) <- decision:
-	default:
-	}
+	s.approvals.Deliver(confirmationId, decision)
 	w.WriteHeader(http.StatusNoContent)
 }
 

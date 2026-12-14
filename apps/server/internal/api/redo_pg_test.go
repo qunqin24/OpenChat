@@ -422,6 +422,7 @@ func TestEditMovesFilesAndRemovesTheRest(t *testing.T) {
 	beforeID, beforeKey := attach(q1.Message.Id, "before.png")
 
 	edited, _ := b.edit(q2.Message.Id, "q2b")
+	b.server.DrainFileDeletions(context.Background())
 
 	if !local.Has(keptKey) {
 		t.Error("the file of the edited question was removed")

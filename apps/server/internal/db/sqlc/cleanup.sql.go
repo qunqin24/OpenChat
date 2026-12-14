@@ -12,6 +12,59 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimPendingFileDeletions = `-- name: ClaimPendingFileDeletions :many
+UPDATE pending_file_deletions
+SET next_attempt_at = $1
+WHERE id IN (SELECT p.id
+             FROM pending_file_deletions p
+             WHERE p.next_attempt_at <= $2
+             ORDER BY p.next_attempt_at, p.id
+             LIMIT $3
+                 FOR UPDATE SKIP LOCKED)
+RETURNING id, storage_key, storage_location, attempts
+`
+
+type ClaimPendingFileDeletionsParams struct {
+	LeaseUntil pgtype.Timestamptz `json:"lease_until"`
+	Now        pgtype.Timestamptz `json:"now"`
+	RowLimit   int32              `json:"row_limit"`
+}
+
+type ClaimPendingFileDeletionsRow struct {
+	ID              int64  `json:"id"`
+	StorageKey      string `json:"storage_key"`
+	StorageLocation string `json:"storage_location"`
+	Attempts        int32  `json:"attempts"`
+}
+
+// Claims a batch of due storage keys and leases them until lease_until so
+// concurrent servers do not delete the same key twice while S3 calls run outside
+// any database transaction.
+func (q *Queries) ClaimPendingFileDeletions(ctx context.Context, arg ClaimPendingFileDeletionsParams) ([]ClaimPendingFileDeletionsRow, error) {
+	rows, err := q.db.Query(ctx, claimPendingFileDeletions, arg.LeaseUntil, arg.Now, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimPendingFileDeletionsRow{}
+	for rows.Next() {
+		var i ClaimPendingFileDeletionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.StorageKey,
+			&i.StorageLocation,
+			&i.Attempts,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteExpiredTemporaryConversations = `-- name: DeleteExpiredTemporaryConversations :many
 
 WITH gone AS (
@@ -74,6 +127,163 @@ func (q *Queries) DeleteExpiredTemporaryConversations(ctx context.Context, arg D
 	return items, nil
 }
 
+const deleteOldBrowserActions = `-- name: DeleteOldBrowserActions :execrows
+DELETE FROM browser_actions
+WHERE id IN (SELECT b.id
+             FROM browser_actions b
+             WHERE b.created_at < $1
+             ORDER BY b.created_at
+             LIMIT $2
+                 FOR UPDATE SKIP LOCKED)
+`
+
+type DeleteOldBrowserActionsParams struct {
+	Before   pgtype.Timestamptz `json:"before"`
+	RowLimit int32              `json:"row_limit"`
+}
+
+// Browser action audit rows past their retention.
+func (q *Queries) DeleteOldBrowserActions(ctx context.Context, arg DeleteOldBrowserActionsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldBrowserActions, arg.Before, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteOldImageRequests = `-- name: DeleteOldImageRequests :execrows
+DELETE FROM image_requests
+WHERE id IN (SELECT r.id
+             FROM image_requests r
+             WHERE r.created_at < $1
+             ORDER BY r.created_at
+             LIMIT $2
+                 FOR UPDATE SKIP LOCKED)
+`
+
+type DeleteOldImageRequestsParams struct {
+	Before   pgtype.Timestamptz `json:"before"`
+	RowLimit int32              `json:"row_limit"`
+}
+
+// Image generation quota rows past their retention (daily quota only counts today).
+func (q *Queries) DeleteOldImageRequests(ctx context.Context, arg DeleteOldImageRequestsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldImageRequests, arg.Before, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteOldPluginCalls = `-- name: DeleteOldPluginCalls :execrows
+DELETE FROM plugin_calls
+WHERE id IN (SELECT p.id
+             FROM plugin_calls p
+             WHERE p.created_at < $1
+             ORDER BY p.created_at
+             LIMIT $2
+                 FOR UPDATE SKIP LOCKED)
+`
+
+type DeleteOldPluginCallsParams struct {
+	Before   pgtype.Timestamptz `json:"before"`
+	RowLimit int32              `json:"row_limit"`
+}
+
+// Plugin call audit rows past their retention.
+func (q *Queries) DeleteOldPluginCalls(ctx context.Context, arg DeleteOldPluginCallsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldPluginCalls, arg.Before, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteOldPluginConfirmations = `-- name: DeleteOldPluginConfirmations :execrows
+DELETE FROM plugin_confirmations
+WHERE id IN (SELECT c.id
+             FROM plugin_confirmations c
+             WHERE c.status <> 'pending'
+               AND c.created_at < $1
+             ORDER BY c.created_at
+             LIMIT $2
+                 FOR UPDATE SKIP LOCKED)
+`
+
+type DeleteOldPluginConfirmationsParams struct {
+	Before   pgtype.Timestamptz `json:"before"`
+	RowLimit int32              `json:"row_limit"`
+}
+
+// Settled plugin/browser confirmations past their retention; pending rows of
+// live runs stay until answered or expired.
+func (q *Queries) DeleteOldPluginConfirmations(ctx context.Context, arg DeleteOldPluginConfirmationsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldPluginConfirmations, arg.Before, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteOldResearchStarts = `-- name: DeleteOldResearchStarts :execrows
+DELETE FROM research_starts
+WHERE id IN (SELECT r.id
+             FROM research_starts r
+             WHERE r.created_at < $1
+             ORDER BY r.created_at
+             LIMIT $2
+                 FOR UPDATE SKIP LOCKED)
+`
+
+type DeleteOldResearchStartsParams struct {
+	Before   pgtype.Timestamptz `json:"before"`
+	RowLimit int32              `json:"row_limit"`
+}
+
+// Deep research quota rows past their retention (monthly quota only counts this month).
+func (q *Queries) DeleteOldResearchStarts(ctx context.Context, arg DeleteOldResearchStartsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldResearchStarts, arg.Before, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteOldTaskDispatches = `-- name: DeleteOldTaskDispatches :execrows
+DELETE FROM scheduled_task_dispatches
+WHERE id IN (SELECT d.id
+             FROM scheduled_task_dispatches d
+             WHERE d.status <> 'pending'
+               AND d.created_at < $1
+             ORDER BY d.created_at
+             LIMIT $2
+                 FOR UPDATE SKIP LOCKED)
+`
+
+type DeleteOldTaskDispatchesParams struct {
+	Before   pgtype.Timestamptz `json:"before"`
+	RowLimit int32              `json:"row_limit"`
+}
+
+// Settled scheduled_task_dispatches rows past their retention.
+func (q *Queries) DeleteOldTaskDispatches(ctx context.Context, arg DeleteOldTaskDispatchesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldTaskDispatches, arg.Before, arg.RowLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deletePendingFileDeletion = `-- name: DeletePendingFileDeletion :exec
+DELETE FROM pending_file_deletions
+WHERE id = $1
+`
+
+func (q *Queries) DeletePendingFileDeletion(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, deletePendingFileDeletion, id)
+	return err
+}
+
 const deleteStaleUploads = `-- name: DeleteStaleUploads :many
 DELETE FROM attachments
 WHERE id IN (SELECT a.id
@@ -114,14 +324,37 @@ func (q *Queries) DeleteStaleUploads(ctx context.Context, arg DeleteStaleUploads
 	return items, nil
 }
 
+const enqueueFileDeletions = `-- name: EnqueueFileDeletions :exec
+INSERT INTO pending_file_deletions (storage_key, storage_location)
+SELECT k, $1::text
+FROM unnest($2::text[]) AS k
+WHERE k <> ''
+`
+
+type EnqueueFileDeletionsParams struct {
+	StorageLocation string   `json:"storage_location"`
+	Keys            []string `json:"keys"`
+}
+
+// Records storage keys whose owning rows were deleted in the same transaction
+// so a background worker removes their bytes without blocking the request.
+func (q *Queries) EnqueueFileDeletions(ctx context.Context, arg EnqueueFileDeletionsParams) error {
+	_, err := q.db.Exec(ctx, enqueueFileDeletions, arg.StorageLocation, arg.Keys)
+	return err
+}
+
 const listKnownStorageKeys = `-- name: ListKnownStorageKeys :many
 SELECT storage_key
 FROM attachments
 WHERE storage_key = ANY ($1::text[])
+UNION ALL
+SELECT storage_key
+FROM pending_file_deletions
+WHERE storage_key = ANY ($1::text[])
 `
 
-// Which of these keys an attachment row still wants: what the orphan sweep
-// asks before it removes a file from the disk.
+// Queued keys belong to the location-aware worker. The local orphan sweep
+// must not bypass a retry or delete a same-named file at a new location.
 func (q *Queries) ListKnownStorageKeys(ctx context.Context, keys []string) ([]string, error) {
 	rows, err := q.db.Query(ctx, listKnownStorageKeys, keys)
 	if err != nil {
@@ -195,4 +428,23 @@ func (q *Queries) PurgeDeletedConversations(ctx context.Context, arg PurgeDelete
 		return nil, err
 	}
 	return items, nil
+}
+
+const retryPendingFileDeletion = `-- name: RetryPendingFileDeletion :exec
+UPDATE pending_file_deletions
+SET attempts        = attempts + 1,
+    next_attempt_at = $1,
+    last_error      = $2
+WHERE id = $3
+`
+
+type RetryPendingFileDeletionParams struct {
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	LastError     *string            `json:"last_error"`
+	ID            int64              `json:"id"`
+}
+
+func (q *Queries) RetryPendingFileDeletion(ctx context.Context, arg RetryPendingFileDeletionParams) error {
+	_, err := q.db.Exec(ctx, retryPendingFileDeletion, arg.NextAttemptAt, arg.LastError, arg.ID)
+	return err
 }

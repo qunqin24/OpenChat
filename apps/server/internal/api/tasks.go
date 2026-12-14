@@ -50,6 +50,9 @@ var (
 	// errAccountUnavailable is a due task whose owner cannot use the service
 	// now - disabled, or not yet approved. Only ever recorded on the task.
 	errAccountUnavailable = httpx.NewError(http.StatusForbidden, "account_unavailable", "the account cannot be used")
+	// errTaskCancelled means a claimed scheduled dispatch was aborted because
+	// the task was deleted, paused, or already dispatched.
+	errTaskCancelled = errors.New("scheduled task dispatch cancelled")
 )
 
 func invalidSchedule(err error) error {
@@ -190,12 +193,19 @@ func toTask(row sqlc.ScheduledTask) Task {
 	switch {
 	case !row.Enabled:
 		out.Status = TaskPaused
+	case !row.NextRunAt.Valid && row.PendingDispatchID != nil:
+		// A one-off can have a previous manual run. Its scheduled turn
+		// is still outstanding until that particular dispatch settles.
+		out.Status = TaskActive
+		out.NextRunAt = &spec.At
 	case !row.NextRunAt.Valid:
 		out.Status = TaskCompleted
 	default:
 		out.Status = TaskActive
-		next := row.NextRunAt.Time
-		out.NextRunAt = &next
+		if row.NextRunAt.Valid {
+			next := row.NextRunAt.Time
+			out.NextRunAt = &next
+		}
 	}
 	if row.LastRunAt.Valid {
 		last := row.LastRunAt.Time
@@ -327,6 +337,13 @@ func (s *Server) updateTask(ctx context.Context, user sqlc.User, id uuid.UUID, c
 		if err := q.LockTaskOwner(ctx, user.ID); err != nil {
 			return err
 		}
+		// Renaming also writes the conversation. Always lock it before
+		// the task, in the same order as startTaskRun.
+		if change.title != nil {
+			if _, err := lockLive(ctx, q, old.ConversationID); err != nil {
+				return err
+			}
+		}
 		cur, err := q.LockTask(ctx, sqlc.LockTaskParams{ID: id, UserID: user.ID})
 		if err != nil {
 			return dbErr(err)
@@ -364,7 +381,19 @@ func (s *Server) updateTask(ctx context.Context, user sqlc.User, id uuid.UUID, c
 			}
 			next = timestamptz(at, true)
 		}
-		counted := cur.Enabled && cur.NextRunAt.Valid
+		pending := cur.PendingDispatchID
+		if pending != nil && (!d.enabled || change.spec != nil || d.prompt != cur.Prompt) {
+			if err := q.CancelPendingTaskDispatches(ctx, id); err != nil {
+				return err
+			}
+			pending = nil
+			// A prompt-only edit of a pending one-off keeps its due time,
+			// but is claimed again under a fresh id.
+			if d.enabled && change.spec == nil && cur.Kind == schedule.Once {
+				next = cur.RunAt
+			}
+		}
+		counted := cur.Enabled && (cur.NextRunAt.Valid || cur.PendingDispatchID != nil)
 		if next.Valid && !counted {
 			if n, err := q.CountEnabledTasks(ctx, user.ID); err != nil {
 				return err
@@ -376,7 +405,7 @@ func (s *Server) updateTask(ctx context.Context, user sqlc.User, id uuid.UUID, c
 		task, err = q.UpdateTask(ctx, sqlc.UpdateTaskParams{
 			ID: id, UserID: user.ID, Title: d.title, Prompt: d.prompt, PromptChecked: promptChecked,
 			Kind: c.kind, RunAt: c.runAt, MinuteOfDay: c.minute, Weekdays: c.weekdays, MonthDay: c.monthDay,
-			TimeZone: c.zone, Enabled: d.enabled, NextRunAt: next,
+			TimeZone: c.zone, Enabled: d.enabled, NextRunAt: next, PendingDispatchID: pending,
 			ClearError: change.spec != nil || change.prompt != nil || resumed,
 		})
 		if err != nil {
@@ -408,8 +437,31 @@ func (s *Server) updateTask(ctx context.Context, user sqlc.User, id uuid.UUID, c
 // scheduler's run, which nobody watches; "run now" is someone's click.
 func (s *Server) startTaskRun(ctx context.Context, user sqlc.User, task sqlc.ScheduledTask, unattended bool) (sqlc.Run, error) {
 	ctx = auth.WithUser(ctx, user)
+	ownsDispatch := func(cur sqlc.ScheduledTask) bool {
+		return cur.Enabled && task.PendingDispatchID != nil && cur.PendingDispatchID != nil &&
+			*cur.PendingDispatchID == *task.PendingDispatchID
+	}
+	if unattended {
+		// Re-check before doing moderation or snapshot work: if the user
+		// deleted or paused the task after claim, abort without side effects.
+		liveTask, err := s.q.GetTask(ctx, sqlc.GetTaskParams{ID: task.ID, UserID: user.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return sqlc.Run{}, errTaskCancelled
+		}
+		if err != nil {
+			return sqlc.Run{}, err
+		}
+		if !ownsDispatch(liveTask) {
+			return sqlc.Run{}, errTaskCancelled
+		}
+		task.Prompt = liveTask.Prompt
+		task.PromptChecked = liveTask.PromptChecked
+	}
 	conv, err := s.q.GetConversation(ctx, sqlc.GetConversationParams{ID: task.ConversationID, UserID: &user.ID})
 	if err != nil {
+		if unattended && errors.Is(err, pgx.ErrNoRows) {
+			return sqlc.Run{}, errTaskCancelled
+		}
 		return sqlc.Run{}, dbErr(err)
 	}
 	if err := requireRevised(ctx, s.q, conv.ID); err != nil {
@@ -443,18 +495,61 @@ func (s *Server) startTaskRun(ctx context.Context, user sqlc.User, task sqlc.Sch
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
 		if _, err := lockLive(ctx, q, conv.ID); err != nil {
+			if unattended && errors.Is(err, httpx.ErrNotFound) {
+				return errTaskCancelled
+			}
 			return err
+		}
+		// Lock and re-verify the task inside the final transaction so a
+		// concurrent delete or pause aborts cleanly without creating a run.
+		cur, err := q.LockTask(ctx, sqlc.LockTaskParams{ID: task.ID, UserID: user.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			if unattended {
+				return errTaskCancelled
+			}
+			return httpx.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if unattended && (!ownsDispatch(cur) || cur.Prompt != task.Prompt) {
+			return errTaskCancelled
 		}
 		if err := requireRevised(ctx, q, conv.ID); err != nil {
 			return err
 		}
-		var err error
 		if input, err = appendInput(ctx, q, conv.ID, task.Prompt, inputParts(task.Prompt, nil)); err != nil {
 			return err
 		}
 		choice.unattended = unattended
 		run, err = createRun(ctx, q, conv, user.ID, input.ID, "", choice)
-		return err
+		if err != nil {
+			return err
+		}
+		if unattended {
+			settled, err := q.StartTaskDispatch(ctx, sqlc.StartTaskDispatchParams{
+				TaskID: task.ID,
+				ID:     *task.PendingDispatchID,
+				RunID:  &run.ID,
+			})
+			if err != nil {
+				return err
+			}
+			if settled == 0 {
+				return errTaskCancelled
+			}
+		}
+		updated, err := q.TaskStarted(ctx, sqlc.TaskStartedParams{ID: task.ID, RunID: &run.ID, Scheduled: unattended})
+		if err != nil {
+			return err
+		}
+		if updated == 0 {
+			if unattended {
+				return errTaskCancelled
+			}
+			return httpx.ErrNotFound
+		}
+		return nil
 	})
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -463,10 +558,8 @@ func (s *Server) startTaskRun(ctx context.Context, user sqlc.User, task sqlc.Sch
 		}
 		return sqlc.Run{}, err
 	}
+	// Start the runner only after message, run, dispatch, and task metadata have committed together.
 	s.startRun(conv.ID, run, input)
-	if err := s.q.TaskStarted(ctx, sqlc.TaskStartedParams{ID: task.ID, RunID: &run.ID}); err != nil {
-		return run, err
-	}
 	return run, nil
 }
 

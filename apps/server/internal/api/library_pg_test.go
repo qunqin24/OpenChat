@@ -187,6 +187,9 @@ func TestLibrary(t *testing.T) {
 		if rec.Code != http.StatusNoContent {
 			t.Fatalf("delete: %d %s", rec.Code, rec.Body)
 		}
+		if drained := server.DrainFileDeletions(ctx); drained < 1 {
+			t.Errorf("expected stored file to be queued and drained, got %d", drained)
+		}
 		if _, err := blobs.Read(ctx, red.StorageKey, 100); err == nil {
 			t.Error("the stored file is still there")
 		}

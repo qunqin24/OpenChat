@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/qunqin24/openchat/apps/server/internal/db/sqlc"
@@ -43,6 +44,13 @@ const (
 	cleanupBatch = 200
 	// cleanupMaxBatches bounds one pass; whatever is left waits for the next.
 	cleanupMaxBatches = 50
+
+	// Retention windows for operational and quota tables that otherwise grow
+	// without bound.
+	pluginConfirmationRetention = 7 * 24 * time.Hour
+	imageRequestRetention       = 7 * 24 * time.Hour
+	researchStartRetention      = 65 * 24 * time.Hour
+	taskDispatchRetention       = 30 * 24 * time.Hour
 )
 
 // StartCleanup removes what has outlived its time, in the background until ctx
@@ -57,7 +65,7 @@ const (
 // whichever server gets to it and the others find it gone; nothing needs
 // electing or locking.
 func (s *Server) StartCleanup(ctx context.Context) {
-	go func() {
+	s.bg.goLoop(ctx, "cleanup", func(ctx context.Context) {
 		s.CleanupNow(ctx)
 		ticker := time.NewTicker(cleanupEvery)
 		defer ticker.Stop()
@@ -69,14 +77,13 @@ func (s *Server) StartCleanup(ctx context.Context) {
 				s.CleanupNow(ctx)
 			}
 		}
-	}()
+	})
 }
 
 // CleanupNow is one pass of StartCleanup.
 //
-// Rows go before their files: a file is wanted for as long as a row names it,
-// so a crash in between leaves an orphan for the sweep to find, never a row
-// pointing at nothing.
+// Each batch commits its row deletions and file deletion jobs together.
+// The storage worker can resume from the queue after a restart.
 func (s *Server) CleanupNow(ctx context.Context) {
 	now := time.Now()
 	keep := retentionOf(ctx, s.q)
@@ -96,8 +103,8 @@ func (s *Server) CleanupNow(ctx context.Context) {
 		slog.InfoContext(ctx, "cleaned up expired search results", "count", n)
 	}
 
-	s.removeConversations(ctx, "expired temporary chats", func() (int, []string, error) {
-		rows, err := s.q.DeleteExpiredTemporaryConversations(ctx,
+	s.purgeWithFiles(ctx, "expired temporary chats", func(q *sqlc.Queries) (int, []string, error) {
+		rows, err := q.DeleteExpiredTemporaryConversations(ctx,
 			sqlc.DeleteExpiredTemporaryConversationsParams{Before: at(temporaryLifetime), RowLimit: cleanupBatch})
 		var keys []string
 		for _, r := range rows {
@@ -105,8 +112,8 @@ func (s *Server) CleanupNow(ctx context.Context) {
 		}
 		return len(rows), keys, err
 	})
-	s.removeConversations(ctx, "deleted conversations past their retention", func() (int, []string, error) {
-		rows, err := s.q.PurgeDeletedConversations(ctx,
+	s.purgeWithFiles(ctx, "deleted conversations past their retention", func(q *sqlc.Queries) (int, []string, error) {
+		rows, err := q.PurgeDeletedConversations(ctx,
 			sqlc.PurgeDeletedConversationsParams{Before: at(keep.deleted), RowLimit: cleanupBatch})
 		var keys []string
 		for _, r := range rows {
@@ -114,8 +121,8 @@ func (s *Server) CleanupNow(ctx context.Context) {
 		}
 		return len(rows), keys, err
 	})
-	s.removeConversations(ctx, "unclaimed uploads", func() (int, []string, error) {
-		keys, err := s.q.DeleteStaleUploads(ctx,
+	s.purgeWithFiles(ctx, "unclaimed uploads", func(q *sqlc.Queries) (int, []string, error) {
+		keys, err := q.DeleteStaleUploads(ctx,
 			sqlc.DeleteStaleUploadsParams{Before: at(keep.unsentUploads), RowLimit: cleanupBatch})
 		return len(keys), keys, err
 	})
@@ -140,48 +147,99 @@ func (s *Server) CleanupNow(ctx context.Context) {
 	if _, err := s.notes().PurgeEvents(ctx); err != nil {
 		slog.WarnContext(ctx, "purge old memory events", "error", err)
 	}
+
+	// Operational, audit, and quota tables past their retention windows.
+	s.purgeRows(ctx, "old plugin confirmations", func() (int64, error) {
+		return s.q.DeleteOldPluginConfirmations(ctx, sqlc.DeleteOldPluginConfirmationsParams{
+			Before: at(pluginConfirmationRetention), RowLimit: cleanupBatch,
+		})
+	})
+	// Upgrading or starting a server never opts it into deleting audit history.
+	if keep.auditLogs > 0 {
+		s.purgeRows(ctx, "old plugin call logs", func() (int64, error) {
+			return s.q.DeleteOldPluginCalls(ctx, sqlc.DeleteOldPluginCallsParams{
+				Before: at(keep.auditLogs), RowLimit: cleanupBatch,
+			})
+		})
+		s.purgeRows(ctx, "old browser action logs", func() (int64, error) {
+			return s.q.DeleteOldBrowserActions(ctx, sqlc.DeleteOldBrowserActionsParams{
+				Before: at(keep.auditLogs), RowLimit: cleanupBatch,
+			})
+		})
+	}
+	s.purgeRows(ctx, "old image request quota rows", func() (int64, error) {
+		return s.q.DeleteOldImageRequests(ctx, sqlc.DeleteOldImageRequestsParams{
+			Before: at(imageRequestRetention), RowLimit: cleanupBatch,
+		})
+	})
+	s.purgeRows(ctx, "old research quota rows", func() (int64, error) {
+		return s.q.DeleteOldResearchStarts(ctx, sqlc.DeleteOldResearchStartsParams{
+			Before: at(researchStartRetention), RowLimit: cleanupBatch,
+		})
+	})
+	s.purgeRows(ctx, "old scheduled task dispatches", func() (int64, error) {
+		return s.q.DeleteOldTaskDispatches(ctx, sqlc.DeleteOldTaskDispatchesParams{
+			Before: at(taskDispatchRetention), RowLimit: cleanupBatch,
+		})
+	})
 }
 
-// removeConversations runs one batched deletion to the end: each call of step
-// removes up to cleanupBatch rows and reports how many, with the storage keys
-// of the attachments that went with them. The files are removed after each
-// batch, so a long backlog does not leave them all to the end.
-func (s *Server) removeConversations(ctx context.Context, what string, step func() (int, []string, error)) {
-	total, files := 0, 0
+func (s *Server) purgeRows(ctx context.Context, what string, step func() (int64, error)) {
+	var total int64
 	for range cleanupMaxBatches {
-		n, keys, err := step()
+		if ctx.Err() != nil {
+			break
+		}
+		n, err := step()
 		if err != nil {
 			slog.WarnContext(ctx, "delete "+what, "error", err)
 			break
 		}
 		total += n
-		files += s.removeFiles(ctx, keys)
 		if n < cleanupBatch {
 			break
 		}
 	}
 	if total > 0 {
-		slog.InfoContext(ctx, "deleted "+what, "count", total, "files", files)
+		slog.InfoContext(ctx, "deleted "+what, "count", total)
 	}
 }
 
-// removeFiles deletes stored files whose rows are already gone, best-effort:
-// a failure is logged and the rest go on. For a file on the local disk the
-// orphan sweep is the backstop; one in a bucket that cannot be reached stays
-// there until somebody clears it.
-func (s *Server) removeFiles(ctx context.Context, keys []string) int {
-	if s.store == nil {
-		return 0
-	}
-	removed := 0
-	for _, key := range keys {
-		if err := s.store.Delete(ctx, key); err != nil {
-			slog.WarnContext(ctx, "delete stored file", "key", key, "error", err)
-			continue
+// purgeWithFiles keeps each transaction bounded and never does storage I/O.
+// If enqueueing fails, the rows that tell us which objects to delete survive.
+func (s *Server) purgeWithFiles(ctx context.Context, what string, step func(*sqlc.Queries) (int, []string, error)) {
+	total, files := 0, 0
+	for range cleanupMaxBatches {
+		if ctx.Err() != nil {
+			break
 		}
-		removed++
+		var n int
+		var keys []string
+		err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			q := s.q.WithTx(tx)
+			var err error
+			n, keys, err = step(q)
+			if err != nil {
+				return err
+			}
+			return s.enqueueFileDeletions(ctx, q, keys)
+		})
+		if err != nil {
+			slog.WarnContext(ctx, "delete "+what, "error", err)
+			break
+		}
+		total += n
+		files += len(keys)
+		if len(keys) > 0 {
+			s.wakeFileDeleter()
+		}
+		if n < cleanupBatch {
+			break
+		}
 	}
-	return removed
+	if total > 0 {
+		slog.InfoContext(ctx, "deleted "+what, "count", total, "files_queued", files)
+	}
 }
 
 // sweepOrphanFiles removes files from the local disk's upload directory that
