@@ -7,7 +7,7 @@ import type { AskAnswer } from '@openchat/chat-core/ask-user'
 import { CAPACITY_CODE } from '@openchat/chat-core/model-capacity'
 import { refusalOf, type Refusal } from '@openchat/chat-core/moderation-refusal'
 import { queryKeys } from '@openchat/chat-core/query-keys'
-import { choiceBody, forgetDeleted, keepRefused as keepRefusedRow, sendErrorKey, type RunChoice } from '@openchat/chat-core/send'
+import { choiceBody, finishRedo, forgetDeleted, keepRefused as keepRefusedRow, sendErrorKey, type RunChoice } from '@openchat/chat-core/send'
 
 import { api, unwrap } from '@/lib/api'
 import { useChatStore } from '@/lib/store'
@@ -98,7 +98,6 @@ export function useSendMessage(conversationId: string) {
 /** Answers the last message again; the answer it replaces is deleted. */
 export function useRegenerate(conversationId: string) {
   const queryClient = useQueryClient()
-  const startRun = useChatStore((s) => s.startRun)
   const redo = useChatStore((s) => s.redo)
   const onError = useSendError(conversationId)
 
@@ -113,8 +112,7 @@ export function useRegenerate(conversationId: string) {
       ),
     onMutate: ({ inputId }) => redo(conversationId, { after: inputId }),
     onSuccess: (response) => {
-      forgetDeleted(queryClient, conversationId, { after: response.message.id })
-      startRun(conversationId, response.run, response.message)
+      finishRedo(queryClient, useChatStore, conversationId, { after: response.message.id }, response.run, response.message)
     },
     onError: (error) => {
       redo(conversationId, null)
@@ -126,7 +124,6 @@ export function useRegenerate(conversationId: string) {
 /** Asks a question again in new words: it and everything after it are deleted, the new wording goes on the end. */
 export function useEditMessage(conversationId: string) {
   const queryClient = useQueryClient()
-  const startRun = useChatStore((s) => s.startRun)
   const redo = useChatStore((s) => s.redo)
   const post = useChatStore((s) => s.post)
   const unpost = useChatStore((s) => s.unpost)
@@ -167,8 +164,7 @@ export function useEditMessage(conversationId: string) {
       post(conversationId, { content, attachments, references })
     },
     onSuccess: (response, { messageId }) => {
-      forgetDeleted(queryClient, conversationId, { from: messageId })
-      startRun(conversationId, response.run, response.message)
+      finishRedo(queryClient, useChatStore, conversationId, { from: messageId }, response.run, response.message)
     },
     onError: (error, variables) => {
       // Words of a refused message refused again took its place: show the new row.

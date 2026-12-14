@@ -60,12 +60,14 @@ export async function refreshThenSettle({
   delays = REFRESH_RETRY_DELAYS,
 }: SettleOptions): Promise<boolean> {
   for (let attempt = 0; ; attempt++) {
-    if (await refresh()) {
+    const refreshed = await refresh()
+    if (cancelled()) return false
+    if (refreshed) {
       if (runId) settle(runId)
       return true
     }
     const delay = delays[attempt]
-    if (cancelled() || delay === undefined) return false
+    if (delay === undefined) return false
     await wait(delay)
     if (cancelled()) return false
   }

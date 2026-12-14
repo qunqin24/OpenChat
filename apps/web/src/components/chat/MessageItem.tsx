@@ -1,7 +1,7 @@
 import type { TFunction } from 'i18next'
 import type { Message, MessagePart, ModelMark } from '@openchat/api-client'
 import { Image as ImageIcon, Telescope } from 'lucide-react'
-import { isValidElement, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { isValidElement, memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ModelIcon } from '@/components/model-icon'
@@ -65,7 +65,7 @@ function CopyButton({ content }: { content: string }) {
  * be edited in place (`onEdit`): the bubble becomes a field, and sending it
  * asks the question again in the new words, replacing it and the turns after it.
  */
-export function UserMessage({
+export const UserMessage = memo(function UserMessage({
   message,
   onEdit,
   restoredDraft,
@@ -74,7 +74,7 @@ export function UserMessage({
   anchor,
 }: {
   message: Message
-  onEdit?: (content: string) => void
+  onEdit?: (message: Message, content: string) => void
   /** Its turn's key, marked on it for the navigator beside the transcript (TurnNavigator). */
   anchor?: string
   /**
@@ -125,7 +125,7 @@ export function UserMessage({
             onEdit &&
             ((content) => {
               closeField()
-              onEdit(rewordUserMessage(parsed, content))
+              onEdit(message, rewordUserMessage(parsed, content))
             })
           }
         />
@@ -172,7 +172,7 @@ export function UserMessage({
       </div>
     </div>
   )
-}
+})
 
 /**
  * The question being reworded: a field the size of what is in it, Enter to
@@ -328,7 +328,7 @@ export interface PlanActions {
  * One reply: every response and tool step of a run, in the order they
  * happened, under one model header.
  */
-export function AssistantTurn({
+export const AssistantTurn = memo(function AssistantTurn({
   turn,
   model,
   modelId,
@@ -663,7 +663,7 @@ export function AssistantTurn({
       )}
     </div>
   )
-}
+})
 
 /** A tool call waiting to be folded into an activity line. */
 type ToolBlock = { key: string; step: ToolActivityStep }

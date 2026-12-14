@@ -10,6 +10,7 @@ import { refusalOf, type Refusal } from '@openchat/chat-core/moderation-refusal'
 import { queryKeys } from '@openchat/chat-core/query-keys'
 import {
   choiceBody,
+  finishRedo,
   forgetDeleted,
   keepRefused as keepRefusedRow,
   sendErrorKey,
@@ -143,9 +144,8 @@ function keepRefused(queryClient: QueryClient, conversationId: string, refusal: 
  * the way a sent message shows at once.
  */
 export function useRegenerate(conversationId: string) {
-  const startRun = useChatStore((s) => s.startRun)
   const redo = useChatStore((s) => s.redo)
-  const forget = useForgetDeleted(conversationId)
+  const queryClient = useQueryClient()
   const onError = useSendError(conversationId)
 
   return useMutation({
@@ -161,8 +161,7 @@ export function useRegenerate(conversationId: string) {
     // The answer is the rows after the question it answers.
     onMutate: ({ inputId }) => redo(conversationId, { after: inputId }),
     onSuccess: (response) => {
-      forget({ after: response.message.id })
-      startRun(conversationId, response.run, response.message)
+      finishRedo(queryClient, useChatStore, conversationId, { after: response.message.id }, response.run, response.message)
     },
     onError: (error) => {
       redo(conversationId, null)
@@ -179,7 +178,6 @@ export function useRegenerate(conversationId: string) {
  * a sent message shows at once.
  */
 export function useEditMessage(conversationId: string) {
-  const startRun = useChatStore((s) => s.startRun)
   const redo = useChatStore((s) => s.redo)
   const post = useChatStore((s) => s.post)
   const unpost = useChatStore((s) => s.unpost)
@@ -230,8 +228,7 @@ export function useEditMessage(conversationId: string) {
       post(conversationId, { content, attachments, references })
     },
     onSuccess: (response, { messageId }) => {
-      forget({ from: messageId })
-      startRun(conversationId, response.run, response.message)
+      finishRedo(queryClient, useChatStore, conversationId, { from: messageId }, response.run, response.message)
     },
     onError: (error, variables) => {
       // The words of a refused message that were refused again took its place

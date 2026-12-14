@@ -46,16 +46,33 @@ export function restoreQueryCache(client: QueryClient) {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return
     const stored = JSON.parse(raw) as Stored
+    const persistable = new Set(
+      stored.state.queries
+        .filter(
+          (q) =>
+            q.state.status === 'success' &&
+            isKey(q as unknown as Query, [...queryKeys.conversations.all, 'detail']) &&
+            (q.state.data as { temporary?: boolean } | undefined)?.temporary === false,
+        )
+        .map((q) => String(q.queryKey[2])),
+    )
+    const queries = stored.state.queries.filter((q) => {
+      const asQuery = q as unknown as Query
+      if (isKey(asQuery, queryKeys.messages.all) || isKey(asQuery, [...queryKeys.conversations.all, 'detail'])) {
+        return persistable.has(String(q.queryKey[2]))
+      }
+      return true
+    })
     // Drawn at once, never trusted: dated as old as can be, so every query
     // refetches when first used however recently it was saved. Kept at their
     // real age, anything saved within the default stale time would be taken
     // as fresh and never checked — a reload right after a change would show
     // the page as it was before it.
-    for (const query of stored.state.queries) query.state.dataUpdatedAt = 0
+    for (const query of queries) query.state.dataUpdatedAt = 0
     // Reads only: a cache saved before writes were kept out may still hold a
     // paused one, and its variables (a pasted plugin token, say) are not to
     // come back - the next save drops them from storage too.
-    hydrate(client, { ...stored.state, mutations: [] })
+    hydrate(client, { ...stored.state, queries, mutations: [] })
     restoredOwner = stored.owner
   } catch {
     // Unreadable or blocked: start from the network.
@@ -114,11 +131,18 @@ function save(client: QueryClient) {
   const who = owner
   if (!who) return
   // A temporary chat is not kept anywhere, this browser's storage included.
-  const temporary = new Set(
+  // Allow-list only conversations whose detail has succeeded and explicitly
+  // confirmed `temporary === false`: a detail that is still in flight, failed,
+  // or garbage-collected cannot prove the transcript is safe to persist.
+  const persistable = new Set(
     client
       .getQueryCache()
       .findAll({ queryKey: [...queryKeys.conversations.all, 'detail'] })
-      .filter((q) => (q.state.data as { temporary?: boolean } | undefined)?.temporary)
+      .filter(
+        (q) =>
+          q.state.status === 'success' &&
+          (q.state.data as { temporary?: boolean } | undefined)?.temporary === false,
+      )
       .map((q) => String(q.queryKey[2])),
   )
   // The transcripts most recently fetched, and those conversations' details.
@@ -126,7 +150,7 @@ function save(client: QueryClient) {
     client
       .getQueryCache()
       .findAll({ queryKey: queryKeys.messages.all })
-      .filter((q) => q.state.status === 'success' && !temporary.has(String(q.queryKey[2])))
+      .filter((q) => q.state.status === 'success' && persistable.has(String(q.queryKey[2])))
       .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)
       .slice(0, RECENT_CONVERSATIONS)
       .map((q) => String(q.queryKey[2])),

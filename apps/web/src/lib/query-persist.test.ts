@@ -54,7 +54,7 @@ describe('persistQueryCache', () => {
     c.setQueryData(queryKeys.conversations.list(), pages({ items: [1] }))
     c.setQueryData(queryKeys.models.list(), [{ id: 'm' }])
     c.setQueryData(queryKeys.messages.list('c1'), pages({ items: [] }))
-    c.setQueryData(queryKeys.conversations.detail('c1'), { id: 'c1' })
+    c.setQueryData(queryKeys.conversations.detail('c1'), { id: 'c1', temporary: false })
     c.setQueryData(queryKeys.memory.list(), ['not persisted'])
 
     expect(stored()).toBeNull() // debounced
@@ -73,6 +73,52 @@ describe('persistQueryCache', () => {
     )
   })
 
+  it('waits for the conversation detail before saving its messages', async () => {
+    const m = await load()
+    const c = client()
+    m.adoptQueryCache(c, 'user-1')
+    m.persistQueryCache(c)
+    const detail = queryKeys.conversations.detail('pending')
+    const messages = queryKeys.messages.list('pending')
+    let finish!: () => void
+    const request = c.prefetchQuery({
+      queryKey: detail,
+      queryFn: () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ id: 'pending', temporary: true })
+        }),
+    })
+    c.setQueryData(messages, pages({ items: [{ content: 'temporary fixture' }] }))
+    pagehide?.()
+    const beforeDetail = savedKeys()
+    finish()
+    await request
+    pagehide?.()
+    expect(beforeDetail).not.toContain(JSON.stringify(messages))
+    expect(savedKeys()).not.toContain(JSON.stringify(messages))
+  })
+
+  it('does not persist messages when detail failed or was evicted', async () => {
+    const m = await load()
+    const c = client()
+    m.adoptQueryCache(c, 'user-1')
+    m.persistQueryCache(c)
+
+    await c
+      .fetchQuery({
+        queryKey: queryKeys.conversations.detail('failed'),
+        queryFn: () => Promise.reject(new Error('network')),
+      })
+      .catch(() => undefined)
+    c.setQueryData(queryKeys.messages.list('failed'), pages({ items: [{ content: 'secret' }] }))
+    c.setQueryData(queryKeys.messages.list('evicted'), pages({ items: [{ content: 'secret' }] }))
+    vi.advanceTimersByTime(1000)
+
+    const keys = savedKeys().join(' ')
+    expect(keys).not.toContain('failed')
+    expect(keys).not.toContain('evicted')
+  })
+
   it('keeps temporary chats out of storage', async () => {
     const m = await load()
     const c = client()
@@ -81,7 +127,7 @@ describe('persistQueryCache', () => {
 
     c.setQueryData(queryKeys.conversations.detail('temp'), { id: 'temp', temporary: true })
     c.setQueryData(queryKeys.messages.list('temp'), pages({ items: [] }))
-    c.setQueryData(queryKeys.conversations.detail('keep'), { id: 'keep' })
+    c.setQueryData(queryKeys.conversations.detail('keep'), { id: 'keep', temporary: false })
     c.setQueryData(queryKeys.messages.list('keep'), pages({ items: [] }))
     vi.advanceTimersByTime(1000)
 
@@ -96,10 +142,12 @@ describe('persistQueryCache', () => {
     m.adoptQueryCache(c, 'user-1')
     m.persistQueryCache(c)
 
+    c.setQueryData(queryKeys.conversations.detail('c1'), { id: 'c1', temporary: false })
     c.setQueryData(queryKeys.messages.list('c1'), { pages: ['newest', 'older', 'oldest'], pageParams: ['c', 'b', 'a'] })
     vi.advanceTimersByTime(1000)
 
-    expect(stored()?.state.queries[0]?.state.data).toEqual({ pages: ['newest'], pageParams: ['c'] })
+    const entry = stored()?.state.queries.find((q) => JSON.stringify(q.queryKey) === JSON.stringify(queryKeys.messages.list('c1')))
+    expect(entry?.state.data).toEqual({ pages: ['newest'], pageParams: ['c'] })
   })
 
   it('keeps only the five most recently fetched transcripts', async () => {
@@ -110,6 +158,7 @@ describe('persistQueryCache', () => {
 
     for (let i = 0; i < 7; i++) {
       vi.setSystemTime(new Date(2026, 9, 10, 12, 0, i))
+      c.setQueryData(queryKeys.conversations.detail(`c${i}`), { id: `c${i}`, temporary: false })
       c.setQueryData(queryKeys.messages.list(`c${i}`), pages({}))
     }
     vi.advanceTimersByTime(1000)
@@ -185,6 +234,7 @@ describe('restoreQueryCache', () => {
     m.adoptQueryCache(c, owner)
     m.persistQueryCache(c)
     c.setQueryData(queryKeys.models.list(), [{ id: 'm' }])
+    c.setQueryData(queryKeys.conversations.detail('c1'), { id: 'c1', temporary: false })
     c.setQueryData(queryKeys.messages.list('c1'), pages({}))
     vi.advanceTimersByTime(1000)
     expect(stored()?.owner).toBe(owner)
@@ -274,5 +324,35 @@ describe('restoreQueryCache', () => {
     const m = await load()
     m.forgetQueryCache()
     expect(store.has(KEY)).toBe(false)
+  })
+
+  it('drops unverified transcripts when restoring a legacy cache', async () => {
+    const entry = (queryKey: readonly unknown[], data: unknown) => ({
+      queryKey,
+      queryHash: JSON.stringify(queryKey),
+      state: { status: 'success', data, dataUpdatedAt: 100 },
+    })
+    store.set(
+      KEY,
+      JSON.stringify({
+        owner: 'user-1',
+        state: {
+          mutations: [],
+          queries: [
+            entry(queryKeys.conversations.detail('safe'), { id: 'safe', temporary: false }),
+            entry(queryKeys.messages.list('safe'), pages({ items: ['ok'] })),
+            entry(queryKeys.messages.list('unknown'), pages({ items: ['maybe-temp'] })),
+            entry(queryKeys.conversations.detail('temp'), { id: 'temp', temporary: true }),
+            entry(queryKeys.messages.list('temp'), pages({ items: ['secret'] })),
+          ],
+        },
+      }),
+    )
+    const m = await load()
+    const c = client()
+    m.restoreQueryCache(c)
+    expect(c.getQueryData(queryKeys.messages.list('safe'))).toBeDefined()
+    expect(c.getQueryData(queryKeys.messages.list('unknown'))).toBeUndefined()
+    expect(c.getQueryData(queryKeys.messages.list('temp'))).toBeUndefined()
   })
 })

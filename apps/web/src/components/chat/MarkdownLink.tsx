@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { copyClipboard } from '@/lib/clipboard'
 import { isHttpUrl, siteName } from '@openchat/chat-core/urls'
 import { LinkPreviews, linkPreviewImage, linkPreviewQuery } from './link-preview'
-import { SourceMark } from './ToolActivity'
+import { SourceMark } from './SourceMark'
 
 type LinkProps = ComponentProps<'a'> & { node?: unknown }
 

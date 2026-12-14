@@ -1,8 +1,9 @@
-import { isOpenChatError, type Message, type ReasoningEffort } from '@openchat/api-client'
+import { isOpenChatError, type Message, type ReasoningEffort, type Run } from '@openchat/api-client'
 import type { QueryClient } from '@tanstack/query-core'
 import type { StoreApi } from 'zustand'
 
 import type { ChatState } from './chat-store'
+import { advanceTranscriptGeneration } from './conversation-follow'
 import type { Refusal } from './moderation-refusal'
 import { queryKeys } from './query-keys'
 import { appendRow, truncateTranscript, type TranscriptPages } from './transcript-pages'
@@ -73,9 +74,45 @@ export const choiceBody = ({ model, reasoningEffort, webSearch, browser }: RunCh
  * events stream gets there first when it can (conversation-follow.ts).
  */
 export function forgetDeleted(queryClient: QueryClient, conversationId: string, target: { from?: string; after?: string }) {
+  advanceTranscriptGeneration(queryClient, conversationId)
   queryClient.setQueryData<TranscriptPages>(queryKeys.messages.list(conversationId), (held) =>
     truncateTranscript(held, target),
   )
+}
+
+/**
+ * Applies the HTTP response of a regenerate or edit request safely even when
+ * the SSE stream raced ahead and already delivered (or finished) the run.
+ *
+ * A late POST response must never truncate the transcript after the stream has
+ * already handed over the new answer — or after a newer run/redo replaced this
+ * operation — or the freshly written reply vanishes from the cache.
+ */
+export function finishRedo(
+  queryClient: QueryClient,
+  store: StoreApi<ChatState>,
+  conversationId: string,
+  target: { from?: string; after?: string },
+  run: Run,
+  input: Message,
+) {
+  const state = store.getState()
+  // The stream already acknowledged this operation. startRun would clear
+  // another edit's outbox and replacing state if a newer one is pending.
+  if (state.finished.includes(run.id)) return
+  const current = state.live[conversationId]?.run
+  if (current) {
+    // Same run already announced on SSE: keep the transcript intact and only
+    // let startRun merge attachment metadata on the input message. A different
+    // run means this HTTP response was superseded.
+    if (current.run.id === run.id) state.startRun(conversationId, run, input)
+    return
+  }
+  const activeRedo = state.replacing[conversationId]
+  const sameRedo = activeRedo !== undefined && activeRedo.from === target.from && activeRedo.after === target.after
+  if (!sameRedo) return
+  forgetDeleted(queryClient, conversationId, target)
+  state.startRun(conversationId, run, input)
 }
 
 /**

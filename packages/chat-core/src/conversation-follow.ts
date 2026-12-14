@@ -13,19 +13,61 @@ import { spliceNewest, truncateTranscript, type TranscriptPages } from './transc
 export const RECONNECT_DELAYS = [500, 1000, 2000, 5000, 10000, 15000]
 
 /**
+ * Per-(QueryClient, conversationId) refresh token so an older newest-page
+ * fetch returning out of order can never overwrite a newer refresh or local
+ * truncation, and an aborted follow loop cannot write into a switched/cleared
+ * cache.
+ */
+interface Refresh {
+  cancelRefetch?: () => void
+}
+const refreshGenerations = new WeakMap<QueryClient, Map<string, Refresh>>()
+
+function generationsOf(queryClient: QueryClient) {
+  let map = refreshGenerations.get(queryClient)
+  if (!map) {
+    map = new Map()
+    refreshGenerations.set(queryClient, map)
+  }
+  return map
+}
+
+/**
+ * Advances a conversation's transcript-refresh generation so any in-flight
+ * newest-page fetch started before this mutation cannot overwrite the cache
+ * when it resolves later.
+ */
+export function advanceTranscriptGeneration(queryClient: QueryClient, conversationId: string) {
+  const map = generationsOf(queryClient)
+  const previous = map.get(conversationId)
+  const next: Refresh = {}
+  map.set(conversationId, next)
+  // TanStack Query writes the full refetch itself. Cancel it before a newer
+  // refresh or truncation so its eventual response cannot restore old rows.
+  previous?.cancelRefetch?.()
+  return next
+}
+
+/**
  * Brings the newest rows up to date — what a finished run wrote — without
  * downloading the older pages again. They are immutable, so the fresh newest
  * page is spliced onto what is already held: rows older than it stay, and the
  * reader's revealed history (and the scroll position it holds up) does not
  * move. Rows that were deleted meanwhile (`spliceNewest`) are gone from the
  * result.
+ *
+ * When two refreshes race for the same conversation, the older response is
+ * ignored instead of overwriting the newer page.
  */
 export async function refreshNewestMessages(
   queryClient: QueryClient,
   conversationId: string,
   fetchNewest: () => Promise<MessagePage>,
+  shouldApply?: () => boolean,
+  generation = advanceTranscriptGeneration(queryClient, conversationId),
 ) {
   const fresh = await fetchNewest()
+  if (generationsOf(queryClient).get(conversationId) !== generation || (shouldApply && !shouldApply())) return
   queryClient.setQueryData<TranscriptPages>(queryKeys.messages.list(conversationId), (held) => spliceNewest(held, fresh))
 }
 
@@ -89,28 +131,41 @@ export async function followConversation(options: FollowOptions): Promise<void> 
   const { applySnapshot, applyBatch, settle } = store.getState()
   const invalidate = (queryKey: readonly unknown[]) => void queryClient.invalidateQueries({ queryKey })
 
-  // Brings the message list up to date: its newest page only, spliced onto
-  // the older ones already held. If that fails, the plain refetch of every
-  // page is the fallback. True only when one of them actually worked - the
-  // fallback invalidating a query whose refetch then fails is not a refresh.
-  const refreshMessages = () =>
-    refreshConfirmed({
-      refreshNewest: () => refreshNewestMessages(queryClient, conversationId, options.fetchNewest),
-      refetchAll: () =>
-        queryClient.refetchQueries({ queryKey: queryKeys.messages.list(conversationId) }, { throwOnError: true }),
-    })
-
-  // Refreshes the list and, only once that is confirmed, lets the live copy
-  // of `runId` go (see hand-over.ts). A refresh that fails leaves the answer
-  // on screen and is tried again; a later success settles it.
-  const catchUp = (runId?: string, settleRun: (id: string) => void = (id) => settle(conversationId, id)) =>
-    refreshThenSettle({
-      refresh: refreshMessages,
+  // One generation owns the whole hand-over, including retries. A superseded
+  // fetch must neither start a fallback nor settle the live copy.
+  const catchUp = (runId?: string, settleRun: (id: string) => void = (id) => settle(conversationId, id)) => {
+    const generation = advanceTranscriptGeneration(queryClient, conversationId)
+    const current = () => !controller.signal.aborted && generationsOf(queryClient).get(conversationId) === generation
+    const refetchAll = async () => {
+      if (!current()) throw new Error('refresh superseded')
+      const queryKey = queryKeys.messages.list(conversationId)
+      const before = queryClient.getQueryState(queryKey)?.dataUpdateCount ?? 0
+      const cancel = () => void queryClient.cancelQueries({ queryKey, exact: true })
+      generation.cancelRefetch = cancel
+      controller.signal.addEventListener('abort', cancel, { once: true })
+      try {
+        await queryClient.refetchQueries({ queryKey, exact: true }, { throwOnError: true })
+        // refetchQueries also resolves when there is no eligible query.
+        if ((queryClient.getQueryState(queryKey)?.dataUpdateCount ?? 0) <= before) throw new Error('no refresh')
+      } finally {
+        controller.signal.removeEventListener('abort', cancel)
+        delete generation.cancelRefetch
+      }
+    }
+    return refreshThenSettle({
+      refresh: async () => {
+        const confirmed = await refreshConfirmed({
+          refreshNewest: () => refreshNewestMessages(queryClient, conversationId, options.fetchNewest, current, generation),
+          refetchAll,
+        })
+        return confirmed && current()
+      },
       settle: settleRun,
       runId,
       wait,
-      cancelled: () => controller.signal.aborted,
-    })
+      cancelled: () => !current(),
+    }).then((done) => ({ done, current }))
+  }
 
   // Hands a finished run over to the query cache.
   const handOver = (runId: string) => {
@@ -144,10 +199,10 @@ export async function followConversation(options: FollowOptions): Promise<void> 
             const replace = (id: string) => {
               if (store.getState().live[conversationId]?.run?.run.id === id) applySnapshot(conversationId, event)
             }
-            void catchUp(held.run.id, replace).then((done) => {
+            void catchUp(held.run.id, replace).then(({ done, current }) => {
               // Still showing a run the server says is over, and the list
               // cannot be read: better a gap than a Stop button that never goes.
-              if (!done && held.run.status === 'running') replace(held.run.id)
+              if (!done && current() && held.run.status === 'running') replace(held.run.id)
             })
             continue
           }
@@ -176,6 +231,7 @@ export async function followConversation(options: FollowOptions): Promise<void> 
           // batch is applied: the run starting ends the redo.
           const redo = changed.from ? { from: changed.from } : store.getState().replacing[conversationId]
           if (redo) {
+            advanceTranscriptGeneration(queryClient, conversationId)
             queryClient.setQueryData<TranscriptPages>(queryKeys.messages.list(conversationId), (held) =>
               truncateTranscript(held, redo),
             )
