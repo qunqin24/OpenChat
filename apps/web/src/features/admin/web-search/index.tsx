@@ -38,6 +38,7 @@ import { Separator } from '@/components/shadcn/ui/separator'
 import { Skeleton } from '@/components/shadcn/ui/skeleton'
 import { Switch } from '@/components/shadcn/ui/switch'
 import { Textarea } from '@/components/shadcn/ui/textarea'
+import { SearchMode } from './search-mode'
 import {
   useTestWebSearch,
   useUpdateWebSearchSettings,
@@ -105,14 +106,7 @@ export function WebSearch() {
             <Skeleton className="h-72 w-full" />
           </div>
         ) : (
-          <div className="max-w-2xl space-y-10 pb-12">
-            <EnabledSwitch settings={data} />
-            <Section title={t('admin.web-search.provider')} description={t('admin.web-search.provider-hint')}>
-              <ProviderFields settings={data} />
-            </Section>
-            <PolicyForm settings={data} />
-            <WebFetchSection />
-          </div>
+          <SearchSettings settings={data} />
         )}
       </Main>
     </>
@@ -141,48 +135,75 @@ function Section({
   )
 }
 
-/** On or off, and why it might be off despite the switch. */
-function EnabledSwitch({ settings }: { settings: WebSearchSettings }) {
+function SearchSettings({ settings }: { settings: WebSearchSettings }) {
   const { t } = useTranslation()
   const update = useUpdateWebSearchSettings()
-  const isFree = settings.provider === 'free'
-  // The free search needs no key; Tavily does.
-  const live = settings.enabled && (isFree || settings.keySet)
+  const blocked = settings.blocklist.length > 0
+  // Keep the existing wire key. These are mutually exclusive services.
+  const selected = update.isPending ? update.variables.preferNative : undefined
+  const native = !blocked && (selected ?? settings.preferNative)
+  const live = settings.enabled && (native || settings.provider === 'free' || settings.keySet)
 
   return (
-    <div className="flex flex-row items-center justify-between gap-6 rounded-lg border p-4">
-      <div className="space-y-0.5">
-        <div className="flex items-center gap-2">
-          <Label htmlFor="web-search-enabled" className="text-base">
-            {t('admin.web-search.enabled')}
-          </Label>
-          <Badge variant={live ? 'default' : 'secondary'}>
-            {live
-              ? t('admin.web-search.status-live')
-              : settings.enabled && !isFree && !settings.keySet
-                ? t('admin.web-search.status-no-key')
-                : t('admin.web-search.status-off')}
-          </Badge>
+    <div className="flex max-w-2xl flex-col gap-4 pb-12">
+      <div className="flex items-center justify-between gap-6 rounded-lg border p-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <Label htmlFor="web-search-enabled" className="text-base">
+              {t('admin.web-search.enabled')}
+            </Label>
+            <Badge variant={live ? 'default' : 'secondary'}>
+              {live
+                ? t('admin.web-search.status-live')
+                : settings.enabled
+                  ? t('admin.web-search.status-no-key')
+                  : t('admin.web-search.status-off')}
+            </Badge>
+          </div>
+          <p className="text-muted-foreground text-sm">
+            {settings.enabled && !live ? t('admin.web-search.key-missing') : t('admin.web-search.enabled-hint')}
+          </p>
         </div>
-        <p className="text-muted-foreground text-sm">
-          {live ? t('admin.web-search.status-live-hint') : t('admin.web-search.status-off-hint')}
-        </p>
+        <Switch
+          id="web-search-enabled"
+          checked={settings.enabled}
+          disabled={update.isPending}
+          onCheckedChange={(enabled) =>
+            update.mutate(
+              { enabled },
+              {
+                onSuccess: () =>
+                  toast.success(t(enabled ? 'admin.web-search.turned-on' : 'admin.web-search.turned-off')),
+                onError: () => toast.error(t('admin.web-search.save-failed')),
+              },
+            )
+          }
+        />
       </div>
-      <Switch
-        id="web-search-enabled"
-        checked={settings.enabled}
-        disabled={update.isPending}
-        onCheckedChange={(enabled) =>
+
+      <SearchMode
+        native={native}
+        blocked={blocked}
+        pending={update.isPending}
+        onChange={(preferNative) =>
           update.mutate(
-            { enabled },
+            { preferNative },
             {
-              onSuccess: () =>
-                toast.success(t(enabled ? 'admin.web-search.turned-on' : 'admin.web-search.turned-off')),
-              onError: () => toast.error(t('admin.web-search.save-failed')),
+              onError: (error) =>
+                toast.error(
+                  error instanceof OpenChatError && error.code === 'native_search_blocked'
+                    ? t('admin.web-search.native-blocked')
+                    : t('admin.web-search.save-failed'),
+                ),
             },
           )
         }
-      />
+      >
+        <ProviderFields settings={settings} />
+        <PolicyForm settings={settings} />
+      </SearchMode>
+      <Separator className="my-4" />
+      <WebFetchSection />
     </div>
   )
 }
@@ -578,9 +599,7 @@ function PolicyForm({ settings }: { settings: WebSearchSettings }) {
                     {...field}
                   />
                 </FormControl>
-                <FormDescription>
-                  {t('admin.web-search.blocklist-syntax')}
-                </FormDescription>
+                <FormDescription>{t('admin.web-search.blocklist-syntax')}</FormDescription>
                 <FormMessage />
               </FormItem>
             )}

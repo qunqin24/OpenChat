@@ -1,5 +1,6 @@
-import type { ReasoningEffort } from '@openchat/api-client'
+import { OpenChatError, type ReasoningEffort } from '@openchat/api-client'
 import { zodResolver } from '@hookform/resolvers/zod'
+import { CircleOff, ScanLine } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -24,6 +25,7 @@ import { Input } from '@/components/shadcn/ui/input'
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -50,6 +52,7 @@ import {
   type ModelKind,
   type ModelOverride,
   type ModelSettings,
+  type NativeSearchTool,
 } from '../use-catalog'
 
 const KINDS = [
@@ -59,6 +62,20 @@ const KINDS = [
   { value: 'rerank', label: 'admin.models.settings.kind-rerank' },
   { value: 'transcription', label: 'admin.models.settings.kind-transcription' },
 ] as const satisfies readonly { value: ModelKind; label: string }[]
+
+const SEARCH_TOOLS = [
+  'auto', 'off', 'web_search', 'web_search_preview', 'web_search_20250305', 'google_search', 'enable_search',
+] as const satisfies readonly NativeSearchTool[]
+
+const SEARCH_TOOL_ICONS = {
+  auto: <ScanLine aria-hidden="true" />,
+  off: <CircleOff aria-hidden="true" />,
+  web_search: <ModelIcon brand="openai" className="size-4" />,
+  web_search_preview: <ModelIcon brand="openai" className="size-4" />,
+  web_search_20250305: <ModelIcon brand="claude" className="size-4" />,
+  google_search: <ModelIcon brand="gemini" className="size-4" />,
+  enable_search: <ModelIcon brand="qwen" className="size-4" />,
+} satisfies Record<NativeSearchTool, ReactNode>
 
 const MODALITIES = [
   { value: 'image', label: 'admin.models.settings.modality-image' },
@@ -127,6 +144,7 @@ function defaultsOf(model: CatalogModel): ModelSettings {
       kind: 'text',
       reasoning: false,
       toolCall: true,
+      nativeSearchTool: 'auto',
       inputModalities: [],
       contextLimit: 0,
       inputLimit: 0,
@@ -168,6 +186,7 @@ function SettingsForm({ model, onOpenChange }: Omit<ModelSettingsPanelProps, 'op
     kind: z.enum(['text', 'image', 'embedding', 'rerank', 'transcription']),
     reasoning: z.boolean(),
     toolCall: z.boolean(),
+    nativeSearchTool: z.enum(SEARCH_TOOLS),
     inputModalities: z.array(z.enum(['image', 'audio', 'video', 'pdf'])),
     contextLimit: limit,
     inputLimit: limit,
@@ -188,6 +207,7 @@ function SettingsForm({ model, onOpenChange }: Omit<ModelSettingsPanelProps, 'op
       kind: settings.kind,
       reasoning: settings.reasoning,
       toolCall: settings.toolCall,
+      nativeSearchTool: settings.nativeSearchTool ?? 'auto',
       inputModalities: settings.inputModalities,
       contextLimit: override.contextLimit ? String(override.contextLimit) : '',
       inputLimit: override.inputLimit ? String(override.inputLimit) : '',
@@ -211,6 +231,20 @@ function SettingsForm({ model, onOpenChange }: Omit<ModelSettingsPanelProps, 'op
   // operator picks from every level, and they are sent as efforts.
   const nativeLevels = defaults.reasoningEfforts.filter((e) => e !== 'auto')
   const levelChoices = nativeLevels.length > 0 ? nativeLevels : [...EFFORTS]
+
+  // Protocol compatibility is resolved by the server. A saved choice stays
+  // visible even if a channel changes its API format later.
+  const channels = model.channels ?? []
+  const compatible = new Set(channels.flatMap((channel) => channel.nativeSearchTools ?? []))
+  const searchTool = useWatch({ control: form.control, name: 'nativeSearchTool' })
+  const matched = channels.flatMap((channel) => {
+    const tool = searchTool === 'auto' ? channel.autoNativeSearchTool : searchTool
+    if (!tool || !channel.nativeSearchTools?.includes(tool)) return []
+    return [t('admin.models.settings.native-match', {
+      channel: channel.name,
+      tool: t(`admin.models.settings.native-tools.${tool}`),
+    })]
+  })
 
   const customized = Object.values(override).some((value) => value !== undefined && value !== null)
   const pending = update.isPending || reset.isPending
@@ -242,6 +276,7 @@ function SettingsForm({ model, onOpenChange }: Omit<ModelSettingsPanelProps, 'op
       kind: values.kind === defaults.kind ? null : values.kind,
       reasoning: values.reasoning === defaults.reasoning ? null : values.reasoning,
       toolCall: values.toolCall === defaults.toolCall ? null : values.toolCall,
+      nativeSearchTool: values.kind === 'text' && values.nativeSearchTool !== 'auto' ? values.nativeSearchTool : null,
       inputModalities: sameSet(values.inputModalities, defaults.inputModalities)
         ? null
         : values.inputModalities,
@@ -257,7 +292,11 @@ function SettingsForm({ model, onOpenChange }: Omit<ModelSettingsPanelProps, 'op
       await update.mutateAsync({ modelId: model.modelId, override: toOverride(values) })
       toast.success(t('admin.models.settings.saved'))
       onOpenChange(false)
-    } catch {
+    } catch (error) {
+      if (error instanceof OpenChatError && error.code === 'incompatible_native_search_tool') {
+        form.setError('nativeSearchTool', { message: t('admin.models.settings.native-mismatch') }, { shouldFocus: true })
+        return
+      }
       toast.error(t('admin.models.settings.save-failed'))
     }
   }
@@ -383,6 +422,58 @@ function SettingsForm({ model, onOpenChange }: Omit<ModelSettingsPanelProps, 'op
                   toolCall !== defaults.toolCall,
                 )}
               </div>
+
+              {kind === 'text' && (
+                <FormField
+                  control={form.control}
+                  name="nativeSearchTool"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FieldLabel modified={field.value !== 'auto'}>
+                        {t('admin.models.settings.native-search')}
+                      </FieldLabel>
+                      <Select value={field.value} onValueChange={field.onChange} disabled={!toolCall || pending}>
+                        <FormControl>
+                          <SelectTrigger ref={field.ref} className="w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectGroup>
+                            {SEARCH_TOOLS.map((tool) => (
+                              <SelectItem
+                                key={tool}
+                                value={tool}
+                                disabled={tool !== 'auto' && tool !== 'off' && !compatible.has(tool)}
+                              >
+                                {SEARCH_TOOL_ICONS[tool]}
+                                {t(`admin.models.settings.native-tools.${tool}`)}
+                              </SelectItem>
+                            ))}
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                      <FormDescription>
+                        {!toolCall
+                          ? t('admin.models.settings.native-needs-tools')
+                          : searchTool === 'off'
+                            ? t('admin.models.settings.native-off')
+                            : t('admin.models.settings.native-hint')}
+                      </FormDescription>
+                      {toolCall && searchTool !== 'off' && (
+                        <div className="text-muted-foreground space-y-1 text-xs break-words" aria-live="polite">
+                          {matched.length > 0 ? (
+                            matched.map((match) => <p key={match}>{match}</p>)
+                          ) : (
+                            <p>{t(searchTool === 'auto' ? 'admin.models.settings.native-unknown' : 'admin.models.settings.native-mismatch')}</p>
+                          )}
+                        </div>
+                      )}
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              )}
 
               <FormField
                 control={form.control}

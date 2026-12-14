@@ -2,6 +2,7 @@ import { Link } from '@tanstack/react-router'
 import {
   Braces,
   Brain,
+  Globe,
   Paperclip,
   PlugZap,
   PowerOff,
@@ -30,6 +31,7 @@ import { ModelSettingsPanel } from './model-settings-panel'
 const CAPABILITIES = [
   { key: 'reasoning', label: 'admin.models.cap-reasoning', icon: Brain },
   { key: 'toolCall', label: 'admin.models.cap-tool', icon: Wrench },
+  { key: 'nativeWebSearch', label: 'admin.models.cap-native-search', icon: Globe },
   { key: 'attachment', label: 'admin.models.cap-attachment', icon: Paperclip },
   { key: 'structuredOutput', label: 'admin.models.cap-structured', icon: Braces },
 ] as const
