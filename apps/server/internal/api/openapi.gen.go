@@ -1089,6 +1089,39 @@ func (e ModerationSource) Valid() bool {
 	}
 }
 
+// Defines values for NativeSearchTool.
+const (
+	NativeSearchAuto      NativeSearchTool = "auto"
+	NativeSearchClaude    NativeSearchTool = "web_search_20250305"
+	NativeSearchDashScope NativeSearchTool = "enable_search"
+	NativeSearchGemini    NativeSearchTool = "google_search"
+	NativeSearchOff       NativeSearchTool = "off"
+	NativeSearchPreview   NativeSearchTool = "web_search_preview"
+	NativeSearchResponses NativeSearchTool = "web_search"
+)
+
+// Valid indicates whether the value is a known member of the NativeSearchTool enum.
+func (e NativeSearchTool) Valid() bool {
+	switch e {
+	case NativeSearchAuto:
+		return true
+	case NativeSearchClaude:
+		return true
+	case NativeSearchDashScope:
+		return true
+	case NativeSearchGemini:
+		return true
+	case NativeSearchOff:
+		return true
+	case NativeSearchPreview:
+		return true
+	case NativeSearchResponses:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PartDeltaEventType.
 const (
 	PartDelta PartDeltaEventType = "part_delta"
@@ -2603,6 +2636,9 @@ type CatalogModel struct {
 	ModelId         string    `json:"modelId"`
 	Name            string    `json:"name"`
 
+	// NativeWebSearch At least one configured channel matches the effective native search tool for this chat model. Channel and site switches do not hide this capability.
+	NativeWebSearch bool `json:"nativeWebSearch"`
+
 	// OutputCost USD per million output tokens.
 	OutputCost       *float64  `json:"outputCost,omitempty"`
 	OutputLimit      *int64    `json:"outputLimit,omitempty"`
@@ -3887,10 +3923,16 @@ type ModelCapacity struct {
 
 // ModelChannel defines model for ModelChannel.
 type ModelChannel struct {
+	// AutoNativeSearchTool The tool automatic detection would select for this model on this channel, or off.
+	AutoNativeSearchTool NativeSearchTool `json:"autoNativeSearchTool"`
+
 	// Enabled Whether the channel itself is switched on, not the model.
 	Enabled bool               `json:"enabled"`
 	Id      openapi_types.UUID `json:"id"`
 	Name    string             `json:"name"`
+
+	// NativeSearchTools Explicit native search tools compatible with this channel's protocol.
+	NativeSearchTools []NativeSearchTool `json:"nativeSearchTools"`
 }
 
 // ModelHealth defines model for ModelHealth.
@@ -3997,8 +4039,11 @@ type ModelOverride struct {
 	InputLimit      *int64           `json:"inputLimit,omitempty"`
 	InputModalities *[]InputModality `json:"inputModalities,omitempty"`
 	Kind            *ModelKind       `json:"kind,omitempty"`
-	OutputLimit     *int64           `json:"outputLimit,omitempty"`
-	Reasoning       *bool            `json:"reasoning,omitempty"`
+
+	// NativeSearchTool Null or auto removes this override. A fixed tool bypasses model name detection only.
+	NativeSearchTool *NativeSearchTool `json:"nativeSearchTool,omitempty"`
+	OutputLimit      *int64            `json:"outputLimit,omitempty"`
+	Reasoning        *bool             `json:"reasoning,omitempty"`
 
 	// ReasoningEfforts The levels people may choose. Null offers every level the model
 	// has; empty offers none. `auto` is always available and is not
@@ -4025,6 +4070,11 @@ type ModelSettings struct {
 	// models make pictures (图片生成) and `transcription` models turn speech
 	// into text (语音输入).
 	Kind ModelKind `json:"kind"`
+
+	// NativeSearchTool Native web search for one model. Auto detects support separately on
+	// each channel. A forced tool is only offered on compatible channels.
+	// Off disables hosted search only. Site and conversation switches still apply.
+	NativeSearchTool NativeSearchTool `json:"nativeSearchTool"`
 
 	// OutputLimit Zero when unknown.
 	OutputLimit int64 `json:"outputLimit"`
@@ -4177,6 +4227,11 @@ type MyStorage struct {
 	QuotaBytes int64              `json:"quotaBytes"`
 	UsedBytes  int64              `json:"usedBytes"`
 }
+
+// NativeSearchTool Native web search for one model. Auto detects support separately on
+// each channel. A forced tool is only offered on compatible channels.
+// Off disables hosted search only. Site and conversation switches still apply.
+type NativeSearchTool string
 
 // PartDeltaEvent Text for a text or reasoning part, raw argument JSON for a tool call.
 type PartDeltaEvent struct {
@@ -5049,6 +5104,10 @@ type SystemSettings struct {
 	// for runs in progress.
 	AskUser bool `json:"askUser"`
 
+	// AuditLogRetentionDays Days to retain plugin call and browser action audit logs. Zero
+	// (the default) disables automatic deletion of these logs.
+	AuditLogRetentionDays int `json:"auditLogRetentionDays"`
+
 	// AvatarUploads Whether people may upload a picture of their own (`PUT /me/avatar`,
 	// 403 `avatar_uploads_off` otherwise). Off by default. Removing a
 	// picture already set is always allowed.
@@ -5602,11 +5661,15 @@ type UpdateSubagentSettingsRequest struct {
 type UpdateSystemSettingsRequest struct {
 	AllowRegistration *bool `json:"allowRegistration,omitempty"`
 	AskUser           *bool `json:"askUser,omitempty"`
-	AvatarUploads     *bool `json:"avatarUploads,omitempty"`
-	ChatHistory       *bool `json:"chatHistory,omitempty"`
-	CompressContext   *bool `json:"compressContext,omitempty"`
-	DebugLogging      *bool `json:"debugLogging,omitempty"`
-	DeepResearch      *bool `json:"deepResearch,omitempty"`
+
+	// AuditLogRetentionDays Set to zero to disable automatic audit log deletion. A positive
+	// value also applies to existing records at the next cleanup.
+	AuditLogRetentionDays *int  `json:"auditLogRetentionDays,omitempty"`
+	AvatarUploads         *bool `json:"avatarUploads,omitempty"`
+	ChatHistory           *bool `json:"chatHistory,omitempty"`
+	CompressContext       *bool `json:"compressContext,omitempty"`
+	DebugLogging          *bool `json:"debugLogging,omitempty"`
+	DeepResearch          *bool `json:"deepResearch,omitempty"`
 
 	// DeepResearchMonthly 0 to 10000 (400 `invalid_research_limit` otherwise); 0 is unlimited.
 	DeepResearchMonthly *int `json:"deepResearchMonthly,omitempty"`
@@ -5708,6 +5771,9 @@ type UpdateWebSearchSettingsRequest struct {
 	Depth      *WebSearchDepth `json:"depth,omitempty"`
 	Enabled    *bool           `json:"enabled,omitempty"`
 	MaxResults *int            `json:"maxResults,omitempty"`
+
+	// PreferNative Select native search (true) or third-party search (false), without automatic fallback.
+	PreferNative *bool `json:"preferNative,omitempty"`
 
 	// Provider The search service. `free` takes the keyless public tiers of Exa,
 	// Parallel, Firecrawl and Keenable in turn, moving to the next when one
@@ -6066,8 +6132,7 @@ type WebSearchSettings struct {
 	// costs two credits a search instead of one.
 	Depth WebSearchDepth `json:"depth"`
 
-	// Enabled Whether runs are offered the web_search tool. Tavily also needs a
-	// stored key; without one the tool is not offered.
+	// Enabled Master switch for both hosted search and the site search service.
 	Enabled bool `json:"enabled"`
 
 	// KeyPreview The key's last four characters, e.g. `…4f2a`.
@@ -6078,6 +6143,9 @@ type WebSearchSettings struct {
 
 	// MaxResults Results per search. A model may ask for fewer, never more.
 	MaxResults int `json:"maxResults"`
+
+	// PreferNative Select native search exclusively when true, otherwise use only the configured third-party service. A nonempty blocklist disallows native search.
+	PreferNative bool `json:"preferNative"`
 
 	// Provider The search service. `free` takes the keyless public tiers of Exa,
 	// Parallel, Firecrawl and Keenable in turn, moving to the next when one
@@ -7778,7 +7846,7 @@ type ServerInterface interface {
 	// UpdateWebSearchSettings Change web search settings
 	// (PATCH /admin/web-search)
 	UpdateWebSearchSettings(w http.ResponseWriter, r *http.Request)
-	// TestWebSearch Run one search with the current settings
+	// TestWebSearch Test the selected third-party search service
 	// (POST /admin/web-search/test)
 	TestWebSearch(w http.ResponseWriter, r *http.Request)
 	// Login Start a session
@@ -8585,7 +8653,7 @@ func (_ Unimplemented) UpdateWebSearchSettings(w http.ResponseWriter, r *http.Re
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
-// TestWebSearch Run one search with the current settings
+// TestWebSearch Test the selected third-party search service
 // (POST /admin/web-search/test)
 func (_ Unimplemented) TestWebSearch(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNotImplemented)

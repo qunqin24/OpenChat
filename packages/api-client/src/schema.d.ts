@@ -1360,8 +1360,9 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Run one search with the current settings
-         * @description Searches the way a run would — the same depth, result count,
+         * Test the selected third-party search service
+         * @description Disabled in native mode (409 third_party_search_inactive).
+         *     Searches the way a run would — the same depth, result count,
          *     compression and blocklist — and reports what came back. A failed search
          *     is a 200 with `ok: false`: the request worked, the search did not.
          */
@@ -5769,6 +5770,8 @@ export interface components {
             attachment: boolean;
             reasoning: boolean;
             toolCall: boolean;
+            /** @description At least one configured channel matches the effective native search tool for this chat model. Channel and site switches do not hide this capability. */
+            nativeWebSearch: boolean;
             structuredOutput: boolean;
             /** Format: int64 */
             contextLimit?: number;
@@ -5817,6 +5820,13 @@ export interface components {
          * @enum {string}
          */
         InputModality: "image" | "audio" | "video" | "pdf";
+        /**
+         * @description Native web search for one model. Auto detects support separately on
+         *     each channel. A forced tool is only offered on compatible channels.
+         *     Off disables hosted search only. Site and conversation switches still apply.
+         * @enum {string}
+         */
+        NativeSearchTool: "auto" | "off" | "web_search" | "web_search_preview" | "web_search_20250305" | "google_search" | "enable_search";
         ModelSettings: {
             /**
              * @description Offered to administrators only. Everyone else does not see it in
@@ -5827,6 +5837,7 @@ export interface components {
             kind: components["schemas"]["ModelKind"];
             reasoning: boolean;
             toolCall: boolean;
+            nativeSearchTool: components["schemas"]["NativeSearchTool"];
             inputModalities: components["schemas"]["InputModality"][];
             /**
              * Format: int64
@@ -5891,6 +5902,8 @@ export interface components {
             kind?: components["schemas"]["ModelKind"] | null;
             reasoning?: boolean | null;
             toolCall?: boolean | null;
+            /** @description Null or auto removes this override. A fixed tool bypasses model name detection only. */
+            nativeSearchTool?: components["schemas"]["NativeSearchTool"] | null;
             inputModalities?: components["schemas"]["InputModality"][] | null;
             /** Format: int64 */
             contextLimit?: number | null;
@@ -5942,6 +5955,10 @@ export interface components {
             name: string;
             /** @description Whether the channel itself is switched on, not the model. */
             enabled: boolean;
+            /** @description Explicit native search tools compatible with this channel's protocol. */
+            nativeSearchTools: components["schemas"]["NativeSearchTool"][];
+            /** @description The tool automatic detection would select for this model on this channel, or off. */
+            autoNativeSearchTool: components["schemas"]["NativeSearchTool"];
         };
         CatalogModelPage: {
             items: components["schemas"]["CatalogModel"][];
@@ -5971,6 +5988,11 @@ export interface components {
              *     `too_many_runs`.
              */
             maxConcurrentRuns: number;
+            /**
+             * @description Days to retain plugin call and browser action audit logs. Zero
+             *     (the default) disables automatic deletion of these logs.
+             */
+            auditLogRetentionDays: number;
             /**
              * @description How many days a conversation a user deleted is kept before it is
              *     removed for good, with its messages and files. Until then the
@@ -6108,6 +6130,11 @@ export interface components {
              *     otherwise), or empty for each conversation's own.
              */
             taskModel?: string;
+            /**
+             * @description Set to zero to disable automatic audit log deletion. A positive
+             *     value also applies to existing records at the next cleanup.
+             */
+            auditLogRetentionDays?: number;
             /** @description 1 to 3650 (400 `invalid_retention` otherwise). */
             deletedRetentionDays?: number;
             /** @description 1 to 8760 (400 `invalid_retention` otherwise). */
@@ -6341,11 +6368,10 @@ export interface components {
          */
         ImageSearchProvider: "wikimedia" | "openverse" | "pixabay" | "bing";
         WebSearchSettings: {
-            /**
-             * @description Whether runs are offered the web_search tool. Tavily also needs a
-             *     stored key; without one the tool is not offered.
-             */
+            /** @description Master switch for both hosted search and the site search service. */
             enabled: boolean;
+            /** @description Select native search exclusively when true, otherwise use only the configured third-party service. A nonempty blocklist disallows native search. */
+            preferNative: boolean;
             provider: components["schemas"]["WebSearchProvider"];
             /** @description Whether an API key is stored. Write-only, like a channel's. */
             keySet: boolean;
@@ -6368,6 +6394,8 @@ export interface components {
         /** @description Only the fields present are changed. */
         UpdateWebSearchSettingsRequest: {
             enabled?: boolean;
+            /** @description Select native search (true) or third-party search (false), without automatic fallback. */
+            preferNative?: boolean;
             provider?: components["schemas"]["WebSearchProvider"];
             /** @description The search service's API key. Empty removes the stored one. */
             apiKey?: string;

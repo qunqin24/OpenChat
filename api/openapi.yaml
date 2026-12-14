@@ -1664,8 +1664,9 @@ paths:
   /admin/web-search/test:
     post:
       tags: [admin]
-      summary: Run one search with the current settings
+      summary: Test the selected third-party search service
       description: |
+        Disabled in native mode (409 third_party_search_inactive).
         Searches the way a run would — the same depth, result count,
         compression and blocklist — and reports what came back. A failed search
         is a 200 with `ok: false`: the request worked, the search did not.
@@ -6834,7 +6835,7 @@ components:
       type: object
       required:
         [providerId, providerName, modelId, name, enabled, attachment, reasoning,
-         toolCall, structuredOutput]
+         toolCall, structuredOutput, nativeWebSearch]
       properties:
         providerId: { type: string }
         providerName: { type: string }
@@ -6857,6 +6858,9 @@ components:
         attachment: { type: boolean }
         reasoning: { type: boolean }
         toolCall: { type: boolean }
+        nativeWebSearch:
+          type: boolean
+          description: At least one configured channel matches the effective native search tool for this chat model. Channel and site switches do not hide this capability.
         structuredOutput: { type: boolean }
         contextLimit: { type: integer, format: int64 }
         outputLimit: { type: integer, format: int64 }
@@ -6902,11 +6906,20 @@ components:
       description: What a model takes besides text.
       enum: [image, audio, video, pdf]
 
+    NativeSearchTool:
+      type: string
+      description: |
+        Native web search for one model. Auto detects support separately on
+        each channel. A forced tool is only offered on compatible channels.
+        Off disables hosted search only. Site and conversation switches still apply.
+      enum: [auto, off, web_search, web_search_preview, web_search_20250305, google_search, enable_search]
+      x-enum-varnames: [NativeSearchAuto, NativeSearchOff, NativeSearchResponses, NativeSearchPreview, NativeSearchClaude, NativeSearchGemini, NativeSearchDashScope]
+
     ModelSettings:
       type: object
       required:
         [kind, reasoning, toolCall, inputModalities, contextLimit, inputLimit, outputLimit,
-         reasoningEfforts, adminOnly]
+         reasoningEfforts, adminOnly, nativeSearchTool]
       properties:
         adminOnly:
           type: boolean
@@ -6917,6 +6930,7 @@ components:
         kind: { $ref: "#/components/schemas/ModelKind" }
         reasoning: { type: boolean }
         toolCall: { type: boolean }
+        nativeSearchTool: { $ref: "#/components/schemas/NativeSearchTool" }
         inputModalities:
           type: array
           items: { $ref: "#/components/schemas/InputModality" }
@@ -6983,6 +6997,10 @@ components:
           allOf: [{ $ref: "#/components/schemas/ModelKind" }]
         reasoning: { type: boolean, nullable: true }
         toolCall: { type: boolean, nullable: true }
+        nativeSearchTool:
+          nullable: true
+          description: Null or auto removes this override. A fixed tool bypasses model name detection only.
+          allOf: [{ $ref: "#/components/schemas/NativeSearchTool" }]
         inputModalities:
           type: array
           nullable: true
@@ -7035,13 +7053,20 @@ components:
 
     ModelChannel:
       type: object
-      required: [id, name, enabled]
+      required: [id, name, enabled, nativeSearchTools, autoNativeSearchTool]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         enabled:
           type: boolean
           description: Whether the channel itself is switched on, not the model.
+        nativeSearchTools:
+          type: array
+          description: Explicit native search tools compatible with this channel's protocol.
+          items: { $ref: "#/components/schemas/NativeSearchTool" }
+        autoNativeSearchTool:
+          description: The tool automatic detection would select for this model on this channel, or off.
+          allOf: [{ $ref: "#/components/schemas/NativeSearchTool" }]
 
     CatalogModelPage:
       type: object
@@ -7057,7 +7082,7 @@ components:
     SystemSettings:
       type: object
       required: [debugLogging, generativeUi, askUser, compressContext, memory, chatHistory, skills, personalSkills, deepResearch, deepResearchMonthly, taskModel, avatarUploads, scheduledTasks, requestTraces,
-                 deletedRetentionDays, unsentUploadHours, orphanFileHours,
+                 deletedRetentionDays, unsentUploadHours, orphanFileHours, auditLogRetentionDays,
                  maxConcurrentRuns,
                  allowRegistration, registrationApproval]
       properties:
@@ -7081,6 +7106,13 @@ components:
             conversations; 0 is unlimited. 3 unless changed. Administrators
             are exempt. Past it, starting a run is refused with 429
             `too_many_runs`.
+        auditLogRetentionDays:
+          type: integer
+          minimum: 0
+          maximum: 3650
+          description: |
+            Days to retain plugin call and browser action audit logs. Zero
+            (the default) disables automatic deletion of these logs.
         deletedRetentionDays:
           type: integer
           description: |
@@ -7222,6 +7254,13 @@ components:
           description: |
             A model an enabled channel offers (400 `model_unavailable`
             otherwise), or empty for each conversation's own.
+        auditLogRetentionDays:
+          type: integer
+          minimum: 0
+          maximum: 3650
+          description: |
+            Set to zero to disable automatic audit log deletion. A positive
+            value also applies to existing records at the next cleanup.
         deletedRetentionDays:
           type: integer
           description: 1 to 3650 (400 `invalid_retention` otherwise).
@@ -7555,13 +7594,15 @@ components:
     WebSearchSettings:
       type: object
       required:
-        [enabled, provider, keySet, maxResults, depth, compression, truncateLength, blocklist]
+        [enabled, preferNative, provider, keySet, maxResults, depth, compression, truncateLength, blocklist]
       properties:
         enabled:
           type: boolean
           description: |
-            Whether runs are offered the web_search tool. Tavily also needs a
-            stored key; without one the tool is not offered.
+            Master switch for both hosted search and the site search service.
+        preferNative:
+          type: boolean
+          description: Select native search exclusively when true, otherwise use only the configured third-party service. A nonempty blocklist disallows native search.
         provider: { $ref: "#/components/schemas/WebSearchProvider" }
         keySet:
           type: boolean
@@ -7596,6 +7637,9 @@ components:
       description: Only the fields present are changed.
       properties:
         enabled: { type: boolean }
+        preferNative:
+          type: boolean
+          description: Select native search (true) or third-party search (false), without automatic fallback.
         provider: { $ref: "#/components/schemas/WebSearchProvider" }
         apiKey:
           type: string
