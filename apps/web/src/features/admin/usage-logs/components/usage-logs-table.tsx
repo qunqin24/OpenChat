@@ -1,9 +1,4 @@
-import {
-  flexRender,
-  getCoreRowModel,
-  useReactTable,
-  type VisibilityState,
-} from '@tanstack/react-table'
+import { flexRender, type VisibilityState } from '@tanstack/react-table'
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -17,6 +12,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/shadcn/ui/table'
+import { createAdminTable } from '@/features/admin/admin-table'
 import { cn } from '@/lib/utils'
 import { useUsageLogs, type UsageFilters, type UsageLog } from '../use-usage-logs'
 import { usageLogsColumns } from './usage-logs-columns'
@@ -97,17 +93,16 @@ export function UsageLogsTable({ initialFilters }: { initialFilters?: UsageFilte
   const rows = useMemo(() => data?.items ?? [], [data])
   const columns = useMemo(() => usageLogsColumns(t), [t])
 
-  const table = useReactTable<UsageLog>({
-    data: rows,
-    columns,
-    state: { columnVisibility },
-    // Keyed by the record's id so React reuses rows across a refetch.
-    getRowId: (row) => row.id,
-    onColumnVisibilityChange: setColumnVisibility,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
-    manualFiltering: true,
-  })
+  const table = useMemo(
+    () =>
+      createAdminTable<UsageLog>({
+        data: rows,
+        columns,
+        state: { columnVisibility },
+        onColumnVisibilityChange: setColumnVisibility,
+      }),
+    [rows, columns, columnVisibility],
+  )
 
   return (
     <div className="flex flex-1 flex-col gap-4">

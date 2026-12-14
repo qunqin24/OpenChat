@@ -1,5 +1,5 @@
 import type { Channel } from '@openchat/api-client'
-import { flexRender, getCoreRowModel, useReactTable, type RowSelectionState } from '@tanstack/react-table'
+import { flexRender, type RowSelectionState } from '@tanstack/react-table'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -12,6 +12,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/shadcn/ui/table'
+import { createAdminTable } from '@/features/admin/admin-table'
 import { useAdminChannels } from '@/features/admin/use-admin'
 import { cn } from '@/lib/utils'
 import { useChannelTypes } from '../channel-types'
@@ -38,17 +39,16 @@ export function ChannelsTable() {
 
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
 
-  const table = useReactTable<Channel>({
-    data: rows,
-    columns,
-    // Keyed by channel id so React reuses rows across a refetch, and a
-    // selection survives one.
-    getRowId: (row) => row.id,
-    getCoreRowModel: getCoreRowModel(),
-    state: { rowSelection },
-    onRowSelectionChange: setRowSelection,
-    enableRowSelection: true,
-  })
+  const table = useMemo(
+    () =>
+      createAdminTable<Channel>({
+        data: rows,
+        columns,
+        state: { rowSelection },
+        onRowSelectionChange: setRowSelection,
+      }),
+    [rows, columns, rowSelection],
+  )
 
   return (
     <div className="flex flex-1 flex-col gap-4">

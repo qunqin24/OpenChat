@@ -1,6 +1,6 @@
 import type { components } from '@openchat/api-client'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from '@tanstack/react-table'
+import { flexRender, type ColumnDef } from '@tanstack/react-table'
 import type { TFunction } from 'i18next'
 import { RefreshCw } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
@@ -18,6 +18,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/shadcn/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/shadcn/ui/table'
 import { UserAvatar } from '@/components/user-avatar'
+import { createAdminTable } from '@/features/admin/admin-table'
 import { useAdminPlugins } from '@/features/admin/plugins/use-admin-plugins'
 import { adminKeys } from '@/features/admin/use-admin'
 import { formatLogTime } from '@/features/admin/usage-logs/format'
@@ -73,14 +74,7 @@ export function PluginCalls() {
 
   const rows = useMemo(() => data?.items ?? [], [data])
   const columns = useMemo(() => callColumns(t), [t])
-  const table = useReactTable<PluginCallLog>({
-    data: rows,
-    columns,
-    getRowId: (row) => String(row.id),
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
-    manualFiltering: true,
-  })
+  const table = useMemo(() => createAdminTable<PluginCallLog>({ data: rows, columns }), [rows, columns])
 
   return (
     <>

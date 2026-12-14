@@ -1,10 +1,11 @@
-import { flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table'
+import { flexRender } from '@tanstack/react-table'
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTableCursorPagination } from '@/components/shadcn/data-table'
 import { Skeleton } from '@/components/shadcn/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/shadcn/ui/table'
+import { createAdminTable } from '@/features/admin/admin-table'
 import {
   useModerationEvents,
   type ModerationEvent,
@@ -76,14 +77,7 @@ export function ModerationLogsTable() {
   const rows = useMemo(() => data?.items ?? [], [data])
   const columns = useMemo(() => moderationLogColumns(t), [t])
 
-  const table = useReactTable<ModerationEvent>({
-    data: rows,
-    columns,
-    getRowId: (row) => row.id,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
-    manualFiltering: true,
-  })
+  const table = useMemo(() => createAdminTable<ModerationEvent>({ data: rows, columns }), [rows, columns])
 
   return (
     <div className="flex flex-1 flex-col gap-4">

@@ -1,14 +1,12 @@
 import type { User, UserStatus } from '@openchat/api-client'
 import {
   flexRender,
-  getCoreRowModel,
-  useReactTable,
   type ColumnFiltersState,
   type PaginationState,
   type RowSelectionState,
   type VisibilityState,
 } from '@tanstack/react-table'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTablePagination, DataTableToolbar } from '@/components/shadcn/data-table'
@@ -21,6 +19,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/shadcn/ui/table'
+import { createAdminTable } from '@/features/admin/admin-table'
 import { useAdminUsers } from '@/features/admin/use-admin'
 import { useSession } from '@/features/auth/use-auth'
 import { cn } from '@/lib/utils'
@@ -59,30 +58,29 @@ export function UsersTable() {
     status,
   })
 
-  // A narrowed search or filter can leave the cursor past the last page.
-  useEffect(() => {
-    setPagination((current) => (current.pageIndex === 0 ? current : { ...current, pageIndex: 0 }))
-  }, [search, status])
-
   const rows = useMemo(() => data?.items ?? [], [data])
   const columns = useMemo(() => usersColumns(t, session?.id), [t, session?.id])
   const pageCount = Math.max(1, Math.ceil((data?.total ?? 0) / pagination.pageSize))
 
-  const table = useReactTable<User>({
-    data: rows,
-    columns,
-    state: { rowSelection, columnVisibility, columnFilters, pagination },
-    // Keyed by account id so a selection survives a refetch.
-    getRowId: (row) => row.id,
-    onRowSelectionChange: setRowSelection,
-    onColumnVisibilityChange: setColumnVisibility,
-    onColumnFiltersChange: setColumnFilters,
-    onPaginationChange: setPagination,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
-    manualFiltering: true,
-    pageCount,
-  })
+  const table = useMemo(
+    () =>
+      createAdminTable<User>({
+        data: rows,
+        columns,
+        state: { rowSelection, columnVisibility, columnFilters, pagination },
+        onRowSelectionChange: setRowSelection,
+        onColumnVisibilityChange: setColumnVisibility,
+        // Apply the new filter and page together so the query never asks
+        // for the old page of a newly narrowed result.
+        onColumnFiltersChange: (update) => {
+          setColumnFilters(update)
+          setPagination((current) => (current.pageIndex === 0 ? current : { ...current, pageIndex: 0 }))
+        },
+        onPaginationChange: setPagination,
+        pageCount,
+      }),
+    [rows, columns, rowSelection, columnVisibility, columnFilters, pagination, pageCount],
+  )
 
   return (
     <div className="flex flex-1 flex-col gap-4">
