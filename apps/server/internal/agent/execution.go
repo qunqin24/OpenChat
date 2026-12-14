@@ -83,7 +83,9 @@ const commitTimeout = 15 * time.Second
 // execution is one run being driven by one goroutine — plus, during a tool
 // round, the goroutines of its calls.
 type execution struct {
-	r *Runner
+	// A relay may reject hosted search. Continue without search for this run.
+	nativeRejected bool
+	r              *Runner
 
 	// mu guards run, cp and live, and is held across a commit and its
 	// publication, so batches reach subscribers in commit order even when
@@ -410,6 +412,13 @@ func (ex *execution) generate(ctx context.Context) (done bool, err error) {
 
 	// What the request offers, and its system prompt, are settled before its
 	// messages: whether the messages fit the window depends on both.
+	final := ex.cp.Round >= r.opts.MaxToolRounds
+	native, ok := client.(NativeSearchCapable)
+	if ok && native.SupportsNativeSearch() && ex.run.WebSearch && !ex.nativeRejected && !final {
+		scope, _ := ScopeFrom(ctx)
+		scope.CanUseNativeSearch = true
+		ctx = WithScope(ctx, scope)
+	}
 	offered := r.offered(ctx)
 	callsTools := true
 	if capable, ok := client.(ToolCapable); ok && !capable.CallsTools() {
@@ -485,7 +494,6 @@ func (ex *execution) generate(ctx context.Context) (done bool, err error) {
 	// are checked against, and a history full of tool calls with no tool list
 	// is itself refused by some providers; forbidding the call changes nothing
 	// that came before it.
-	final := ex.cp.Round >= r.opts.MaxToolRounds
 	if final && len(offered) > 0 {
 		options.ToolChoice = llm.ToolChoiceNone
 		// Said in words too, as OpenCode does at its step limit. A model told
@@ -496,11 +504,12 @@ func (ex *execution) generate(ctx context.Context) (done bool, err error) {
 	}
 
 	request := llm.Request{
-		Model:    ex.run.ModelID,
-		Messages: messages,
-		Tools:    definitions(offered),
-		Options:  options,
-		Session:  ex.run.ConversationID.String(),
+		Model:           ex.run.ModelID,
+		Messages:        messages,
+		Tools:           definitions(offered),
+		NativeWebSearch: slices.ContainsFunc(offered, isNativeSearch),
+		Options:         options,
+		Session:         ex.run.ConversationID.String(),
 	}
 	request.User = ex.endUser(ctx)
 	// A sub-agent's requests are its own kind, on the conversation it works
@@ -563,6 +572,12 @@ func (ex *execution) generate(ctx context.Context) (done bool, err error) {
 		return true, ex.finishCancelled()
 	}
 	if streamErr != nil {
+		// Retry through the regular request path, including reservation and
+		// accounting. Never replay output or change policy on a safety refusal.
+		if request.NativeWebSearch && len(resp.Message.Parts) == 0 && nativeSearchRejected(streamErr) {
+			ex.nativeRejected = true
+			return false, nil
+		}
 		// A refusal for the request's length is answered by compressing and
 		// asking again, once; the loop makes the request again.
 		if retry, err := ex.recoverContextLength(ctx, client, system, offered, resp, streamErr); err != nil || retry {
@@ -584,6 +599,27 @@ func (ex *execution) generate(ctx context.Context) (done bool, err error) {
 	// may be tried again after a later failure.
 	ex.tried = ex.tried[:0]
 	return ex.responded(resp, offered, final)
+}
+
+func nativeSearchRejected(err error) bool {
+	var e *llm.Error
+	if !errors.As(err, &e) || e.Kind != llm.ErrorProvider || e.Retryable {
+		return false
+	}
+	reason := strings.ToLower(e.Code + " " + e.Message)
+	if strings.Contains(reason, "safety") || strings.Contains(reason, "content_filter") || strings.Contains(reason, "moderation") {
+		return false
+	}
+	for _, word := range []string{
+		"web_search", "google_search", "googlesearch", "web search", "enable_search", "search_options",
+		"serversidetool", "tool combination", "server tools", "built-in tools", "tool use with function calling",
+		"only function tools", "unsupported tool type",
+	} {
+		if strings.Contains(reason, word) {
+			return true
+		}
+	}
+	return false
 }
 
 // failsOver: every failure of a request is one another channel may not have -
@@ -1213,6 +1249,7 @@ type partialStream struct {
 
 	mu      sync.Mutex
 	parts   []llm.Part
+	bufs    map[int]*partBuf
 	pending []Event
 	// dirty is set by anything not yet published, unsaved by anything not yet
 	// committed.
@@ -1236,13 +1273,40 @@ type partialStream struct {
 
 type span struct{ from, to time.Time }
 
+// partBuf accumulates streaming text/reasoning/argument deltas with a
+// strings.Builder so emit does not reallocate the full string on every token.
+type partBuf struct {
+	kind llm.PartKind
+	id   string
+	name string
+	text strings.Builder
+}
+
+func (b *partBuf) part() llm.Part {
+	switch b.kind {
+	case llm.PartReasoning:
+		return llm.ReasoningPart{Text: b.text.String()}
+	case llm.PartToolCall:
+		return llm.ToolCallPart{ID: b.id, Name: b.name, RawArguments: b.text.String()}
+	default:
+		return llm.TextPart{Text: b.text.String()}
+	}
+}
+
 // newPartialStream starts the throttle of one request: a commit every
 // `commit`, a publication every `publish` in between. Its goroutine ends on
 // close, and also when ctx does, so a stream that is never closed (a path
 // added later, a panic unwinding) cannot outlive the request it was made for.
 // Commits and publications both happen on it, so they never overlap.
 func newPartialStream(ctx context.Context, ex *execution, attempt int, commit, publish time.Duration) *partialStream {
-	s := &partialStream{ex: ex, attempt: attempt, thinking: map[int]*span{}, stop: make(chan struct{}), done: make(chan struct{})}
+	s := &partialStream{
+		ex:       ex,
+		attempt:  attempt,
+		bufs:     map[int]*partBuf{},
+		thinking: map[int]*span{},
+		stop:     make(chan struct{}),
+		done:     make(chan struct{}),
+	}
 	tick := min(commit, publish)
 	every := max(1, int((commit+tick/2)/tick))
 	go func() {
@@ -1288,10 +1352,24 @@ func (s *partialStream) emit(ev llm.Event) error {
 		s.grow(ev.Index)
 		part := emptyPart(ev.PartKind, ev.ToolCallID, ev.ToolName)
 		s.parts[ev.Index] = part
+		if s.bufs == nil {
+			s.bufs = map[int]*partBuf{}
+		}
+		s.bufs[ev.Index] = &partBuf{kind: ev.PartKind, id: ev.ToolCallID, name: ev.ToolName}
 		s.pending = append(s.pending, PartStarted{Index: ev.Index, Part: part})
 	case llm.EventPartDelta:
 		s.grow(ev.Index)
-		s.parts[ev.Index] = appendDelta(s.parts[ev.Index], ev.PartKind, ev.Delta)
+		if s.bufs == nil {
+			s.bufs = map[int]*partBuf{}
+		}
+		buf := s.bufs[ev.Index]
+		if buf == nil {
+			buf = bufFromPart(s.parts[ev.Index], ev.PartKind)
+			s.bufs[ev.Index] = buf
+		} else if buf.kind == llm.PartText && ev.PartKind == llm.PartReasoning {
+			buf.kind = llm.PartReasoning
+		}
+		buf.text.WriteString(ev.Delta)
 		if n := len(s.pending); n > 0 {
 			if last, ok := s.pending[n-1].(PartDelta); ok && last.Index == ev.Index {
 				last.Delta += ev.Delta
@@ -1302,6 +1380,7 @@ func (s *partialStream) emit(ev llm.Event) error {
 		s.pending = append(s.pending, PartDelta{Index: ev.Index, Delta: ev.Delta})
 	case llm.EventPartEnd:
 		s.grow(ev.Index)
+		delete(s.bufs, ev.Index)
 		// The finished block carries its time, so a page watching sees it the
 		// moment the thinking stops, not only once the reply is saved.
 		ev.Part = s.stamp(ev.Index, ev.Part)
@@ -1401,6 +1480,9 @@ func (s *partialStream) grow(index int) {
 // take is what streamed since the last publication, and the response so far.
 // Caller holds s.mu.
 func (s *partialStream) take() (parts []llm.Part, events []Event) {
+	for idx, buf := range s.bufs {
+		s.parts[idx] = buf.part()
+	}
 	parts = append([]llm.Part(nil), s.parts...)
 	events = s.pending
 	s.pending, s.dirty = nil, false
@@ -1468,22 +1550,23 @@ func emptyPart(kind llm.PartKind, id, name string) llm.Part {
 	return llm.TextPart{}
 }
 
-func appendDelta(part llm.Part, kind llm.PartKind, delta string) llm.Part {
+func bufFromPart(part llm.Part, kind llm.PartKind) *partBuf {
+	buf := &partBuf{kind: kind}
 	switch p := part.(type) {
 	case llm.TextPart:
-		if kind == llm.PartReasoning {
-			return llm.ReasoningPart{Text: p.Text + delta}
+		if kind != llm.PartReasoning {
+			buf.kind = llm.PartText
 		}
-		p.Text += delta
-		return p
+		buf.text.WriteString(p.Text)
 	case llm.ReasoningPart:
-		p.Text += delta
-		return p
+		buf.kind = llm.PartReasoning
+		buf.text.WriteString(p.Text)
 	case llm.ToolCallPart:
-		p.RawArguments += delta
-		return p
+		buf.kind = llm.PartToolCall
+		buf.id, buf.name = p.ID, p.Name
+		buf.text.WriteString(p.RawArguments)
 	}
-	return part
+	return buf
 }
 
 // ---------------------------------------------------------------- inbox

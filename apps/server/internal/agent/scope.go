@@ -14,9 +14,11 @@ import (
 // shared by every run: a tool that acts for one person — saving a memory — has
 // to learn who from the call itself, never from its arguments.
 type Scope struct {
-	RunID          uuid.UUID
-	UserID         uuid.UUID
-	ConversationID uuid.UUID
+	// True only while assembling a web-enabled request on a compatible channel.
+	CanUseNativeSearch bool
+	RunID              uuid.UUID
+	UserID             uuid.UUID
+	ConversationID     uuid.UUID
 	// Parent is set on a sub-agent's run: the conversation it works for. Its
 	// own conversation (ConversationID) is the hidden child.
 	Parent *uuid.UUID

@@ -101,11 +101,25 @@ type UserTool interface {
 	Check(args json.RawMessage) error
 }
 
+// NativeWebSearch describes a provider tool to the prompt builder. It is
+// never registered as a function the model can ask the local runner to execute.
+type NativeWebSearch struct{}
+
+func (NativeWebSearch) Definition() llm.Tool { return llm.Tool{Name: "native_web_search"} }
+func (NativeWebSearch) UsesWeb() bool        { return true }
+func (NativeWebSearch) Replayable() bool     { return false }
+func (NativeWebSearch) Execute(context.Context, json.RawMessage) (ToolResult, error) {
+	return ToolResult{}, errors.New("native search is handled by the provider")
+}
+func isNativeSearch(tool Tool) bool { _, ok := tool.(NativeWebSearch); return ok }
+
 // toolsByName indexes the tools offered to one request.
 func toolsByName(tools []Tool) map[string]Tool {
 	byName := make(map[string]Tool, len(tools))
 	for _, tool := range tools {
-		byName[tool.Definition().Name] = tool
+		if !isNativeSearch(tool) {
+			byName[tool.Definition().Name] = tool
+		}
 	}
 	return byName
 }
@@ -113,7 +127,9 @@ func toolsByName(tools []Tool) map[string]Tool {
 func definitions(tools []Tool) []llm.Tool {
 	defs := make([]llm.Tool, 0, len(tools))
 	for _, tool := range tools {
-		defs = append(defs, tool.Definition())
+		if !isNativeSearch(tool) {
+			defs = append(defs, tool.Definition())
+		}
 	}
 	return defs
 }

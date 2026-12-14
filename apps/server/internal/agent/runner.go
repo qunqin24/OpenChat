@@ -57,6 +57,12 @@ type ToolCapable interface {
 	CallsTools() bool
 }
 
+// NativeSearchCapable is resolved for the pinned channel on every request.
+// A failover may serve the same model over a different protocol.
+type NativeSearchCapable interface {
+	SupportsNativeSearch() bool
+}
+
 // ToolSource lists the tools a run may use right now. Asked once per request,
 // so turning a tool on or off reaches runs already in progress at their next
 // request.
@@ -127,7 +133,7 @@ func (o Options) withDefaults() Options {
 		o.MaxRetries = 3
 	}
 	if o.PartialInterval <= 0 {
-		o.PartialInterval = 150 * time.Millisecond
+		o.PartialInterval = 1500 * time.Millisecond
 	}
 	if o.PublishInterval <= 0 {
 		o.PublishInterval = 50 * time.Millisecond
@@ -146,7 +152,26 @@ const (
 	// a round of searches and page reads should mostly run together; the bound
 	// is there for the services they reach.
 	ToolConcurrency = 10
+
+	defaultReaperInterval = 30 * time.Second
+	defaultReaperGrace    = 10 * time.Second
 )
+
+var defaultLoadBackoff = []time.Duration{
+	200 * time.Millisecond,
+	500 * time.Millisecond,
+	1 * time.Second,
+	2 * time.Second,
+}
+
+type corruptRunError struct {
+	run    sqlc.Run
+	parent *uuid.UUID
+	err    error
+}
+
+func (e *corruptRunError) Error() string { return e.err.Error() }
+func (e *corruptRunError) Unwrap() error { return e.err }
 
 // Causes a run's context can end with. errShutdown is the process going away:
 // it is not a decision about the run, so nothing terminal is written and the
@@ -190,6 +215,10 @@ type Runner struct {
 	// subagents delivers what arrives for a run between its requests, and
 	// records a sub-agent's report as its run ends (SetSubagents).
 	subagents atomic.Pointer[Subagents]
+
+	reaperInterval time.Duration
+	reaperGrace    time.Duration
+	loadBackoff    []time.Duration
 }
 
 // Subagents is the runner's side of sub-agents (api/subagents.go): what is
@@ -208,6 +237,32 @@ type Subagents interface {
 	// Ended records the report of a sub-agent's run that has just ended
 	// (run is its terminal row), in the transaction that ends it.
 	Ended(ctx context.Context, q *sqlc.Queries, run sqlc.Run, parent uuid.UUID) error
+}
+
+// Hooks groups the server-side callbacks attached to a Runner after both the
+// runner and API server have been constructed. Nil fields leave any existing
+// hook untouched.
+type Hooks struct {
+	Tools     ToolSource
+	TurnNote  TurnNote
+	Subagents Subagents
+	AfterRun  func(sqlc.Run)
+}
+
+// Configure installs any non-nil hooks on r in a single call.
+func (r *Runner) Configure(h Hooks) {
+	if h.Tools != nil {
+		r.AddTools(h.Tools)
+	}
+	if h.TurnNote != nil {
+		r.SetTurnNote(h.TurnNote)
+	}
+	if h.Subagents != nil {
+		r.SetSubagents(h.Subagents)
+	}
+	if h.AfterRun != nil {
+		r.AfterRun(h.AfterRun)
+	}
 }
 
 // SetSubagents hands the runner its side of sub-agents; like AddTools, it acts
@@ -260,19 +315,22 @@ func NewRunner(pool *pgxpool.Pool, hub *Hub, models ModelResolver, tools ToolSou
 	recorder.SetReserver(opts.Reserver)
 	recorder.SetTracer(opts.Tracer)
 	return &Runner{
-		pool:      pool,
-		q:         sqlc.New(pool),
-		hub:       hub,
-		models:    models,
-		tools:     tools,
-		opts:      opts.withDefaults(),
-		now:       time.Now,
-		usage:     recorder,
-		compactor: NewCompactor(pool, recorder),
-		base:      base,
-		stop:      stop,
-		active:    map[uuid.UUID]context.CancelCauseFunc{},
-		executing: map[uuid.UUID]*execution{},
+		pool:           pool,
+		q:              sqlc.New(pool),
+		hub:            hub,
+		models:         models,
+		tools:          tools,
+		opts:           opts.withDefaults(),
+		now:            time.Now,
+		usage:          recorder,
+		compactor:      NewCompactor(pool, recorder),
+		base:           base,
+		stop:           stop,
+		active:         map[uuid.UUID]context.CancelCauseFunc{},
+		executing:      map[uuid.UUID]*execution{},
+		reaperInterval: defaultReaperInterval,
+		reaperGrace:    defaultReaperGrace,
+		loadBackoff:    defaultLoadBackoff,
 	}
 }
 
@@ -286,6 +344,13 @@ func (r *Runner) Hub() *Hub { return r.hub }
 // Compactor is the runner's summary writer, for the compressions that are not
 // part of a run: the ones a person asks for.
 func (r *Runner) Compactor() *Compactor { return r.compactor }
+
+// ActiveRuns reports how many runs this process is currently executing.
+func (r *Runner) ActiveRuns() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.active)
+}
 
 // Start executes a run in the background. Starting one that is already running
 // here is a no-op.
@@ -324,6 +389,65 @@ func (r *Runner) Resume(ctx context.Context) error {
 		r.Start(run.ID)
 	}
 	return nil
+}
+
+// StartReaper periodically checks for `running` rows that have no active
+// goroutine driving them (for example after a transient database outage during
+// load or commit) and re-launches them via Start. Runs currently tracked in
+// r.active are never touched regardless of how long a tool call takes.
+func (r *Runner) StartReaper(ctx context.Context) {
+	interval := r.reaperInterval
+	if interval <= 0 {
+		interval = defaultReaperInterval
+	}
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-r.base.Done():
+				return
+			case <-ticker.C:
+				r.ReapOrphans(ctx)
+			}
+		}
+	}()
+}
+
+// ReapOrphans performs one orphan-recovery scan and returns how many runs were
+// re-launched.
+func (r *Runner) ReapOrphans(ctx context.Context) int {
+	if ctx.Err() != nil || r.base.Err() != nil {
+		return 0
+	}
+	runs, err := r.q.ListRunningRuns(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "reap orphaned runs", "error", err)
+		}
+		return 0
+	}
+	now := r.now()
+	reaped := 0
+	for _, run := range runs {
+		if r.reaperGrace > 0 && run.UpdatedAt.Valid && now.Sub(run.UpdatedAt.Time) < r.reaperGrace {
+			continue
+		}
+		r.mu.Lock()
+		_, running := r.active[run.ID]
+		r.mu.Unlock()
+		if running {
+			continue
+		}
+		slog.WarnContext(ctx, "reaping orphaned run", "run_id", run.ID, "conversation_id", run.ConversationID)
+		r.Start(run.ID)
+		reaped++
+	}
+	return reaped
 }
 
 // LiveOf is a run's work in flight as this process holds it - ahead of the
@@ -376,11 +500,19 @@ func (r *Runner) Shutdown(ctx context.Context) error {
 // execute drives one run through its phases until it is terminal or the
 // process stops it.
 func (r *Runner) execute(ctx context.Context, runID uuid.UUID) {
-	ex, err := r.load(runID)
+	ex, err := r.loadWithRetry(runID)
 	if err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			slog.Error("load run", "run_id", runID, "error", err)
+		if errors.Is(err, pgx.ErrNoRows) || errors.Is(context.Cause(r.base), errShutdown) {
+			return
 		}
+		var corrupt *corruptRunError
+		if errors.As(err, &corrupt) {
+			broken := &execution{r: r, run: corrupt.run, parent: corrupt.parent}
+			broken.logger().Error("corrupt run state; failing run", "error", corrupt.err)
+			broken.fail(corrupt.err)
+			return
+		}
+		slog.Error("load run", "run_id", runID, "error", err)
 		return
 	}
 	if ex == nil {
@@ -442,8 +574,40 @@ func (r *Runner) execute(ctx context.Context, runID uuid.UUID) {
 	}
 }
 
+func (r *Runner) loadWithRetry(runID uuid.UUID) (*execution, error) {
+	ex, err := r.load(runID)
+	if err == nil || errors.Is(err, pgx.ErrNoRows) || errors.Is(context.Cause(r.base), errShutdown) {
+		return ex, err
+	}
+	var corrupt *corruptRunError
+	if errors.As(err, &corrupt) {
+		return nil, err
+	}
+	for attempt, delay := range r.loadBackoff {
+		slog.Warn("load run failed; retrying", "run_id", runID, "attempt", attempt+1, "delay", delay, "error", err)
+		timer := time.NewTimer(delay)
+		select {
+		case <-r.base.Done():
+			timer.Stop()
+			return nil, context.Cause(r.base)
+		case <-timer.C:
+		}
+		ex, err = r.load(runID)
+		if err == nil || errors.Is(err, pgx.ErrNoRows) || errors.Is(context.Cause(r.base), errShutdown) {
+			return ex, err
+		}
+		if errors.As(err, &corrupt) {
+			return nil, err
+		}
+	}
+	return nil, err
+}
+
 func (r *Runner) load(runID uuid.UUID) (*execution, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Derive from r.base (cancelled only on process shutdown), NOT the per-run
+	// ctx: a run cancelled before load finishes must still load and commit its
+	// `cancelled` terminal status.
+	ctx, cancel := context.WithTimeout(r.base, 10*time.Second)
 	defer cancel()
 	run, err := r.q.GetRun(ctx, runID)
 	if err != nil {
@@ -452,23 +616,23 @@ func (r *Runner) load(runID uuid.UUID) (*execution, error) {
 	if run.Status != sqlc.RunStatusRunning {
 		return nil, nil
 	}
-	cp, err := decodeCheckpoint(run.Checkpoint)
-	if err != nil {
-		return nil, err
-	}
-	live, err := decodeLive(run.Live)
-	if err != nil {
-		return nil, err
-	}
 	conv, err := r.q.GetConversationKind(ctx, run.ConversationID)
 	if err != nil {
 		return nil, err
 	}
-	ex := &execution{r: r, run: run, cp: cp, live: live}
+	var parent *uuid.UUID
 	if conv.Kind == "subagent" {
-		ex.parent = conv.ParentID
+		parent = conv.ParentID
 	}
-	return ex, nil
+	cp, err := decodeCheckpoint(run.Checkpoint)
+	if err != nil {
+		return nil, &corruptRunError{run: run, parent: parent, err: err}
+	}
+	live, err := decodeLive(run.Live)
+	if err != nil {
+		return nil, &corruptRunError{run: run, parent: parent, err: err}
+	}
+	return &execution{r: r, run: run, cp: cp, live: live, parent: parent}, nil
 }
 
 // ShuttingDown reports whether ctx, a run's or one of its tool calls', ended
