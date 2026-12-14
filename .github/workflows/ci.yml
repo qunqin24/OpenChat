@@ -100,7 +100,18 @@ jobs:
       - run: pnpm --filter @openchat/web lint
       - run: pnpm --filter @openchat/chat-core lint
       - run: pnpm --filter @openchat/mobile lint
+      - name: Design systems stay isolated
+        run: |
+          if grep -rn "components/shadcn" apps/web/src/components/chat apps/web/src/components/auth; then
+            echo "::error::chat/auth components must not import components/shadcn"
+            exit 1
+          fi
+          if grep -rn -- "--n-\|chat-ui" apps/web/src/features/admin apps/web/src/components/shadcn; then
+            echo "::error::admin/shadcn components must not use --n- or chat-ui"
+            exit 1
+          fi
       - run: pnpm --filter @openchat/chat-core test
       - run: pnpm --filter @openchat/api-client test
       - run: pnpm --filter @openchat/web test
+      - run: pnpm --filter @openchat/mobile test
       - run: pnpm --filter @openchat/web build
