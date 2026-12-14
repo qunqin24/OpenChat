@@ -41,14 +41,25 @@ func buildBody(req llm.Request) ([]byte, error) {
 		// is how it stops being an instruction and becomes a turn.
 		body["systemInstruction"] = wireContent{Parts: system}
 	}
+	var tools []map[string]any
+	toolConfig := map[string]any{}
 	if len(req.Tools) > 0 {
-		// One tool object holding every declaration. The field is a list
-		// because this API also carries its own built-in tools there, and we
-		// declare none of those.
-		body["tools"] = []map[string]any{{"functionDeclarations": convertTools(req.Tools)}}
+		tools = append(tools, map[string]any{"functionDeclarations": convertTools(req.Tools)})
 		if mode := toolMode(req.Options.ToolChoice); mode != "" {
-			body["toolConfig"] = map[string]any{"functionCallingConfig": map[string]any{"mode": mode}}
+			toolConfig["functionCallingConfig"] = map[string]any{"mode": mode}
 		}
+	}
+	if req.NativeWebSearch {
+		tools = append(tools, map[string]any{"googleSearch": map[string]any{}})
+		if len(req.Tools) > 0 {
+			toolConfig["includeServerSideToolInvocations"] = true
+		}
+	}
+	if len(tools) > 0 {
+		body["tools"] = tools
+	}
+	if len(toolConfig) > 0 {
+		body["toolConfig"] = toolConfig
 	}
 
 	opts := req.Options

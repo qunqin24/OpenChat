@@ -9,6 +9,11 @@ import "encoding/json"
 // matter and do fail — see decode.go.
 
 type chunk struct {
+	SearchInfo struct {
+		Results []struct {
+			URL string `json:"url"`
+		} `json:"search_results"`
+	} `json:"search_info"`
 	ID      string        `json:"id"`
 	Model   string        `json:"model"`
 	Choices []chunkChoice `json:"choices"`

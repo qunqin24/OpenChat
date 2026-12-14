@@ -7,14 +7,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"time"
 
 	"github.com/qunqin24/openchat/apps/server/internal/llm"
+	"github.com/qunqin24/openchat/apps/server/internal/providers"
 )
-
-// An image model answers when the picture is made, which takes far longer
-// than a chat stream takes to start. The caller's context bounds the call.
-const imageHeaderTimeout = 5 * time.Minute
 
 const maxImageResponseBytes = 96 << 20
 
@@ -31,9 +27,7 @@ var _ llm.ImageClient = (*ImageClient)(nil)
 
 func NewImages(cfg Config) (*ImageClient, error) {
 	if cfg.HTTPClient == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.ResponseHeaderTimeout = imageHeaderTimeout
-		cfg.HTTPClient = &http.Client{Transport: transport}
+		cfg.HTTPClient = providers.ImageHTTPClient()
 	}
 	base, err := New(cfg)
 	if err != nil {

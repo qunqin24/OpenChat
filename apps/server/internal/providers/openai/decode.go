@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/qunqin24/openchat/apps/server/internal/llm"
+	"github.com/qunqin24/openchat/apps/server/internal/providers"
 	"github.com/qunqin24/openchat/apps/server/internal/providers/sse"
 )
 
@@ -95,6 +96,7 @@ func unwrapEmit(err error) error {
 }
 
 type assembler struct {
+	sources   providers.WebSources
 	cfg       Config
 	requested string // the model asked for; stamped on reasoning_details
 	emit      func(llm.Event) error
@@ -179,6 +181,11 @@ func (a *assembler) chunk(data []byte) error {
 		a.started = true
 		if err := a.send(llm.ResponseStartEvent()); err != nil {
 			return err
+		}
+	}
+	if a.cfg.nativeSearch {
+		for _, result := range c.SearchInfo.Results {
+			a.sources.Add(result.URL)
 		}
 	}
 	if c.ID != "" {
@@ -412,6 +419,11 @@ func (a *assembler) response() llm.ModelResponse {
 }
 
 func (a *assembler) finish() (llm.ModelResponse, error) {
+	if links := a.sources.Links(); links != "" {
+		if err := a.textDelta(llm.PartText, links); err != nil {
+			return a.response(), unwrapEmit(err)
+		}
+	}
 	if err := a.closeAll(); err != nil {
 		return a.response(), unwrapEmit(err)
 	}

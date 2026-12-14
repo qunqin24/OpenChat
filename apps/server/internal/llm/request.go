@@ -13,6 +13,9 @@ type Request struct {
 	Messages []Message
 	Tools    []Tool
 	Options  Options
+	// NativeWebSearch asks the provider to search in this request. The local
+	// web_search function is never offered alongside it.
+	NativeWebSearch bool
 
 	// Session is a stable id for the conversation the request belongs to.
 	// Adapters send it only where a gateway asks for one (Config.SessionHeader)

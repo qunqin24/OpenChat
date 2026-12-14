@@ -61,8 +61,16 @@ func buildResponsesBodyWith(req llm.Request, cfg Config, summary bool) ([]byte, 
 	if instructions != "" {
 		body["instructions"] = instructions
 	}
-	if len(req.Tools) > 0 {
-		body["tools"] = convertResponsesTools(req.Tools)
+	if len(req.Tools) > 0 || req.NativeWebSearch {
+		tools := convertResponsesTools(req.Tools)
+		if req.NativeWebSearch {
+			kind := "web_search"
+			if cfg.SearchPreview {
+				kind = "web_search_preview"
+			}
+			tools = append(tools, map[string]any{"type": kind})
+		}
+		body["tools"] = tools
 		if req.Options.ToolChoice != llm.ToolChoiceAuto {
 			body["tool_choice"] = string(req.Options.ToolChoice)
 		}

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/qunqin24/openchat/apps/server/internal/llm"
+	"github.com/qunqin24/openchat/apps/server/internal/providers"
 	"github.com/qunqin24/openchat/apps/server/internal/providers/sse"
 )
 
@@ -15,14 +16,20 @@ import (
 // counterparts: unknown fields and unknown event types are ignored, a frame
 // that is not JSON is a protocol error.
 
+type respAnnotation struct {
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+
 type respEvent struct {
-	Type         string        `json:"type"`
-	OutputIndex  *int          `json:"output_index"`
-	SummaryIndex int           `json:"summary_index"`
-	Delta        string        `json:"delta"`
-	Arguments    string        `json:"arguments"`
-	Item         *respItem     `json:"item"`
-	Response     *respResponse `json:"response"`
+	Annotation   respAnnotation `json:"annotation"`
+	Type         string         `json:"type"`
+	OutputIndex  *int           `json:"output_index"`
+	SummaryIndex int            `json:"summary_index"`
+	Delta        string         `json:"delta"`
+	Arguments    string         `json:"arguments"`
+	Item         *respItem      `json:"item"`
+	Response     *respResponse  `json:"response"`
 
 	// An `error` event carries its fields at the top level on OpenAI and
 	// nested under "error" on some gateways.
@@ -45,9 +52,10 @@ type respItem struct {
 		Text string `json:"text"`
 	} `json:"summary"`
 	Content []struct {
-		Type    string `json:"type"`
-		Text    string `json:"text"`
-		Refusal string `json:"refusal"`
+		Annotations []respAnnotation `json:"annotations"`
+		Type        string           `json:"type"`
+		Text        string           `json:"text"`
+		Refusal     string           `json:"refusal"`
 	} `json:"content"`
 }
 
@@ -96,9 +104,10 @@ func (b *respBlock) part(model string) llm.Part {
 }
 
 type respAssembler struct {
-	cfg   Config
-	model string // as requested; stamped on reasoning so it only goes back to the same model
-	emit  func(llm.Event) error
+	sources providers.WebSources
+	cfg     Config
+	model   string // as requested; stamped on reasoning so it only goes back to the same model
+	emit    func(llm.Event) error
 
 	blocks  []*respBlock
 	byIndex map[int]*respBlock // wire output_index -> block
@@ -195,6 +204,11 @@ func (a *respAssembler) frame(data []byte) (bool, error) {
 		a.noteResponse(ev.Response)
 	case "response.output_item.added":
 		return false, a.itemAdded(ev)
+	case "response.output_text.annotation.added":
+		if a.cfg.nativeSearch && ev.Annotation.Type == "url_citation" {
+			a.sources.Add(ev.Annotation.URL)
+		}
+		return false, nil
 	case "response.output_text.delta", "response.refusal.delta":
 		return false, a.textDelta(ev, llm.PartText, ev.Delta)
 	case "response.reasoning_summary_text.delta":
@@ -485,6 +499,13 @@ func (a *respAssembler) itemDone(ev respEvent) error {
 		for _, c := range item.Content {
 			text.WriteString(c.Text)
 			text.WriteString(c.Refusal)
+			if a.cfg.nativeSearch {
+				for _, ann := range c.Annotations {
+					if ann.Type == "url_citation" {
+						a.sources.Add(ann.URL)
+					}
+				}
+			}
 		}
 		if b == nil && text.Len() == 0 {
 			return nil
@@ -497,6 +518,11 @@ func (a *respAssembler) itemDone(ev respEvent) error {
 		}
 		if b.text.Len() == 0 && text.Len() > 0 {
 			if err := a.write(b, text.String()); err != nil {
+				return err
+			}
+		}
+		if links := a.sources.Links(); links != "" {
+			if err := a.write(b, links); err != nil {
 				return err
 			}
 		}
@@ -559,6 +585,11 @@ func (a *respAssembler) response() llm.ModelResponse {
 }
 
 func (a *respAssembler) finish() (llm.ModelResponse, error) {
+	if links := a.sources.Links(); links != "" {
+		if err := a.textDelta(respEvent{OutputIndex: new(-1)}, llm.PartText, links); err != nil {
+			return a.response(), unwrapEmit(err)
+		}
+	}
 	if err := a.closeAll(); err != nil {
 		return a.response(), unwrapEmit(err)
 	}

@@ -75,6 +75,10 @@ func buildRequest(req llm.Request, cfg Config, dropThinking bool) ([]byte, binde
 	if len(req.Tools) > 0 {
 		tools = convertTools(req.Tools)
 	}
+	if req.NativeWebSearch {
+		// Include the hosted tool in the prefix checked by the thinking binder.
+		tools = append(tools, map[string]any{"type": "web_search_20250305", "name": "web_search", "max_uses": 5})
+	}
 	messages, end := keepValidThinking(system, tools, messages, dropThinking)
 	if len(messages) == 0 {
 		// A system prompt on its own is not a turn. Sending it produces a
@@ -125,7 +129,7 @@ func buildRequest(req llm.Request, cfg Config, dropThinking bool) ([]byte, binde
 	if cfg.SendUser && req.User != "" {
 		body["metadata"] = map[string]any{"user_id": req.User}
 	}
-	if len(req.Tools) > 0 {
+	if len(tools) > 0 {
 		body["tools"] = tools
 		if choice := convertToolChoice(req.Options.ToolChoice); choice != nil {
 			body["tool_choice"] = choice

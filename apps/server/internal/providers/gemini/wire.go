@@ -30,6 +30,13 @@ type generateResponse struct {
 }
 
 type candidate struct {
+	Grounding struct {
+		Chunks []struct {
+			Web struct {
+				URI string `json:"uri"`
+			} `json:"web"`
+		} `json:"groundingChunks"`
+	} `json:"groundingMetadata"`
 	Index   int `json:"index"`
 	Content struct {
 		Role  string     `json:"role"`
@@ -44,7 +51,9 @@ type candidate struct {
 // facts: the first is a preamble to skip, the second is a part carrying
 // something this adapter does not understand, which is not the same as nothing.
 type wirePart struct {
-	Text *string `json:"text"`
+	ToolCall     json.RawMessage `json:"toolCall,omitempty"`
+	ToolResponse json.RawMessage `json:"toolResponse,omitempty"`
+	Text         *string         `json:"text"`
 
 	// Thought marks Text as the model's private reasoning. Missing it puts the
 	// deliberation into the visible answer.

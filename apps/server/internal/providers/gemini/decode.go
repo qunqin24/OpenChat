@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/qunqin24/openchat/apps/server/internal/llm"
+	"github.com/qunqin24/openchat/apps/server/internal/providers"
 	"github.com/qunqin24/openchat/apps/server/internal/providers/sse"
 )
 
@@ -107,8 +108,9 @@ func unwrapEmit(err error) error {
 }
 
 type assembler struct {
-	cfg  Config
-	emit func(llm.Event) error
+	sources providers.WebSources
+	cfg     Config
+	emit    func(llm.Event) error
 
 	blocks []*block
 	active *block // the open text or reasoning block, if any
@@ -230,8 +232,17 @@ func (a *assembler) frame(data []byte) error {
 }
 
 func (a *assembler) candidate(c candidate) error {
+	if a.cfg.nativeSearch {
+		for _, chunk := range c.Grounding.Chunks {
+			a.sources.Add(chunk.Web.URI)
+		}
+	}
 	for _, part := range c.Content.Parts {
 		switch {
+		case a.cfg.nativeSearch && (part.ToolCall != nil || part.ToolResponse != nil):
+			// These are observations of work already done by Google. Only
+			// functionCall can dispatch a client-side tool.
+			continue
 		case part.FunctionCall != nil:
 			if err := a.functionCall(*part.FunctionCall, part.ThoughtSignature); err != nil {
 				return err
@@ -399,6 +410,11 @@ func (a *assembler) response() llm.ModelResponse {
 }
 
 func (a *assembler) finish() (llm.ModelResponse, error) {
+	if links := a.sources.Links(); links != "" && a.toolCount == 0 {
+		if err := a.textPart(llm.PartText, links, ""); err != nil {
+			return a.response(), unwrapEmit(err)
+		}
+	}
 	if err := a.closeActive(); err != nil {
 		return a.response(), unwrapEmit(err)
 	}

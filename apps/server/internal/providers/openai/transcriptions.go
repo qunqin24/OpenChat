@@ -9,14 +9,10 @@ import (
 	"mime/multipart"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/qunqin24/openchat/apps/server/internal/llm"
+	"github.com/qunqin24/openchat/apps/server/internal/providers"
 )
-
-// A transcription answers once the whole recording is read, which for a long
-// one takes a while; what bounds the call is the caller's context.
-const transcriptionHeaderTimeout = 3 * time.Minute
 
 const maxTranscriptionResponseBytes = 8 << 20
 
@@ -37,9 +33,7 @@ func NewTranscriptions(cfg Config) (*TranscriptionClient, error) {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.ResponseHeaderTimeout = transcriptionHeaderTimeout
-		client = &http.Client{Transport: transport}
+		client = providers.TranscriptionHTTPClient()
 	}
 	return &TranscriptionClient{cfg: cfg, base: strings.TrimSuffix(cfg.BaseURL, "/"), http: client}, nil
 }

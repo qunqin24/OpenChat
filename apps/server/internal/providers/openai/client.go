@@ -16,15 +16,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/qunqin24/openchat/apps/server/internal/llm"
+	"github.com/qunqin24/openchat/apps/server/internal/providers"
 )
-
-// responseHeaderTimeout bounds how long an endpoint may take to start
-// answering. There is deliberately no timeout on the body: a long answer is not
-// a hung request, and what bounds the whole turn is the Run's own context.
-const responseHeaderTimeout = 60 * time.Second
 
 // maxErrorBodyBytes is how much of a failed response we read. Enough to explain
 // the failure in a log, not enough for an HTML error page to fill memory.
@@ -98,6 +93,10 @@ const (
 )
 
 type Config struct {
+	// SearchPreview selects the older Responses search tool for a relay
+	// that requires it. It does not enable search on its own.
+	SearchPreview bool
+	nativeSearch  bool // request-local decoder flag, set on a copy in Stream
 	// Provider is the configured identity — "deepseek", "openai", a local
 	// gateway's name. It is stamped on responses and selects nothing.
 	Provider string
@@ -169,16 +168,13 @@ func validateConfig(cfg Config) error {
 	return nil
 }
 
-// newHTTPClient is the configured client, or a default one whose only limit is
-// how long the endpoint may take to start answering. Both adapters in this
-// package share it so that "the endpoint hung" means the same thing in each.
+// newHTTPClient is the configured client, or the shared pooled chat client
+// whose only limit is how long the endpoint may take to start answering.
 func newHTTPClient(cfg Config) *http.Client {
 	if cfg.HTTPClient != nil {
 		return cfg.HTTPClient
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.ResponseHeaderTimeout = responseHeaderTimeout
-	return &http.Client{Transport: transport}
+	return providers.ChatHTTPClient()
 }
 
 func (c *Client) Stream(ctx context.Context, req llm.Request, emit func(llm.Event) error) (llm.ModelResponse, error) {
@@ -197,7 +193,9 @@ func (c *Client) Stream(ctx context.Context, req llm.Request, emit func(llm.Even
 	}
 	defer resp.Body.Close()
 
-	out, err := decode(ctx, resp.Body, c.cfg, req.Model, emit)
+	cfg := c.cfg
+	cfg.nativeSearch = req.NativeWebSearch
+	out, err := decode(ctx, resp.Body, cfg, req.Model, emit)
 	// A failure reported inside the stream is the provider's text too.
 	return out, scrub(err, c.cfg.APIKey)
 }

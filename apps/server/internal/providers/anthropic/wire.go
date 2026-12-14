@@ -68,6 +68,10 @@ type contentBlock struct {
 }
 
 type eventDelta struct {
+	Citation struct {
+		Type string `json:"type"`
+		URL  string `json:"url"`
+	} `json:"citation"`
 	// Type is text_delta, thinking_delta, signature_delta or input_json_delta
 	// on a content_block_delta, and empty on a message_delta.
 	Type string `json:"type"`

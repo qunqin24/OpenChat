@@ -26,6 +26,12 @@ func buildBody(req llm.Request, cfg Config) ([]byte, error) {
 	// Without this the trailing usage chunk never arrives and every streamed
 	// turn looks free.
 	body["stream_options"] = map[string]any{"include_usage": true}
+	// Only a DashScope-compatible channel selects hosted search on
+	// Chat Completions, as resolved by the model settings.
+	if req.NativeWebSearch {
+		body["enable_search"] = true
+		body["search_options"] = map[string]any{"enable_source": true}
+	}
 	if len(req.Tools) > 0 {
 		body["tools"] = convertTools(req.Tools)
 		if req.Options.ToolChoice != llm.ToolChoiceAuto {

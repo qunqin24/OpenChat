@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/qunqin24/openchat/apps/server/internal/llm"
+	"github.com/qunqin24/openchat/apps/server/internal/providers"
 	"github.com/qunqin24/openchat/apps/server/internal/providers/sse"
 )
 
@@ -106,8 +107,11 @@ func unwrapEmit(err error) error {
 }
 
 type assembler struct {
-	cfg  Config
-	emit func(llm.Event) error
+	sources providers.WebSources
+	// Server-side searches consume wire indices but no local tool slots.
+	hosted map[int]bool
+	cfg    Config
+	emit   func(llm.Event) error
 
 	blocks []*block
 	// open maps the wire's own block index onto ours. They usually agree, but
@@ -276,11 +280,18 @@ func (a *assembler) blockStart(ev streamEvent) error {
 	if ev.Index == nil || ev.ContentBlock == nil {
 		return llm.Errorf(llm.ErrorProtocol, nil, "content_block_start is missing its index or its block")
 	}
-	if _, dup := a.open[*ev.Index]; dup {
+	if _, dup := a.open[*ev.Index]; dup || a.hosted[*ev.Index] {
 		return llm.Errorf(llm.ErrorProtocol, nil, "block %d started twice", *ev.Index)
 	}
 
 	cb := ev.ContentBlock
+	if a.cfg.nativeSearch && (cb.Type == "server_tool_use" && cb.Name == "web_search" || cb.Type == "web_search_tool_result") {
+		if a.hosted == nil {
+			a.hosted = map[int]bool{}
+		}
+		a.hosted[*ev.Index] = true
+		return nil
+	}
 	var kind llm.PartKind
 	switch cb.Type {
 	case "text":
@@ -338,6 +349,9 @@ func (a *assembler) blockDelta(ev streamEvent) error {
 	if ev.Index == nil || ev.Delta == nil {
 		return llm.Errorf(llm.ErrorProtocol, nil, "content_block_delta is missing its index or its delta")
 	}
+	if a.hosted[*ev.Index] && ev.Delta.Type == "input_json_delta" {
+		return nil
+	}
 	b, known := a.open[*ev.Index]
 	if !known {
 		return llm.Errorf(llm.ErrorProtocol, nil, "delta for block %d, which never started", *ev.Index)
@@ -345,6 +359,15 @@ func (a *assembler) blockDelta(ev streamEvent) error {
 
 	d := ev.Delta
 	switch d.Type {
+	case "citations_delta":
+		if !a.cfg.nativeSearch || b.kind != llm.PartText || d.Citation.Type != "web_search_result_location" {
+			return a.mismatch(d.Type, b)
+		}
+		a.sources.Add(d.Citation.URL)
+		if links := a.sources.Links(); links != "" {
+			return a.textDelta(b, links)
+		}
+		return nil
 	case "text_delta":
 		if b.kind != llm.PartText {
 			return a.mismatch(d.Type, b)
@@ -418,6 +441,10 @@ func (a *assembler) maxToolArgumentBytes() int {
 func (a *assembler) blockStop(ev streamEvent) error {
 	if ev.Index == nil {
 		return llm.Errorf(llm.ErrorProtocol, nil, "content_block_stop is missing its index")
+	}
+	if a.hosted[*ev.Index] {
+		delete(a.hosted, *ev.Index)
+		return nil
 	}
 	b, known := a.open[*ev.Index]
 	if !known {
@@ -544,10 +571,8 @@ func (a *assembler) finishReason() (llm.FinishReason, error) {
 		// says which.
 		return llm.FinishLength, nil
 	case "pause_turn":
-		// The model paused a long turn and expects to be continued. We offer no
-		// server tools, which is what produces it, so it is rare; when it comes
-		// the answer is unfinished, and "length" is the finish reason that says
-		// so without ending the run as a failure.
+		// A hosted tool paused a long turn. Report the incomplete answer
+		// rather than dispatching a server-side call locally.
 		return llm.FinishLength, nil
 	case "tool_use":
 		return llm.FinishToolCalls, nil

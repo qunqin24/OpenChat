@@ -27,15 +27,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/qunqin24/openchat/apps/server/internal/llm"
+	"github.com/qunqin24/openchat/apps/server/internal/providers"
 )
-
-// responseHeaderTimeout bounds how long an endpoint may take to start
-// answering. There is deliberately no timeout on the body: a long answer is not
-// a hung request, and what bounds the whole turn is the Run's own context.
-const responseHeaderTimeout = 60 * time.Second
 
 // maxErrorBodyBytes is how much of a failed response we read. Enough to explain
 // the failure in a log, not enough for an HTML error page to fill memory.
@@ -54,6 +49,7 @@ const defaultVersion = "2023-06-01"
 const defaultMaxTokens = 4096
 
 type Config struct {
+	nativeSearch bool // request-local decoder flag, set on a copy in Stream
 	// Provider is the configured identity — "anthropic", "bedrock", a gateway's
 	// name. It is stamped on responses and selects nothing.
 	Provider string
@@ -119,9 +115,7 @@ func New(cfg Config) (*Client, error) {
 
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.ResponseHeaderTimeout = responseHeaderTimeout
-		httpClient = &http.Client{Transport: transport}
+		httpClient = providers.ChatHTTPClient()
 	}
 
 	return &Client{
@@ -159,7 +153,9 @@ func (c *Client) Stream(ctx context.Context, req llm.Request, emit func(llm.Even
 		return empty, err
 	}
 	defer resp.Body.Close()
-	out, err := decode(ctx, resp.Body, c.cfg, req.Model, emit)
+	cfg := c.cfg
+	cfg.nativeSearch = req.NativeWebSearch
+	out, err := decode(ctx, resp.Body, cfg, req.Model, emit)
 	// Each thinking block records the conversation it was given, so that it
 	// is sent back only while that still holds (binding.go).
 	out.Message.Parts = end.bind(out.Message.Parts)

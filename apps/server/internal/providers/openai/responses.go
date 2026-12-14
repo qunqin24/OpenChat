@@ -70,7 +70,9 @@ func (c *ResponsesClient) Stream(ctx context.Context, req llm.Request, emit func
 	}
 	defer resp.Body.Close()
 
-	out, err := decodeResponses(ctx, resp.Body, c.cfg, req.Model, emit)
+	cfg := c.cfg
+	cfg.nativeSearch = req.NativeWebSearch
+	out, err := decodeResponses(ctx, resp.Body, cfg, req.Model, emit)
 	// A failure reported inside the stream is the provider's text too.
 	return out, scrub(err, c.cfg.APIKey)
 }

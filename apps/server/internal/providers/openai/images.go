@@ -16,15 +16,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/qunqin24/openchat/apps/server/internal/llm"
+	"github.com/qunqin24/openchat/apps/server/internal/providers"
 )
-
-// The images API answers only once the pictures are made, which for a
-// high-quality gpt-image is often a minute or more: the chat adapters' header
-// timeout would cut it off. What bounds the call is the caller's context.
-const imageHeaderTimeout = 5 * time.Minute
 
 // Bounds on what an images response may make us read: the JSON (pictures
 // arrive base64 inside it) and each picture fetched by address.
@@ -61,9 +56,7 @@ func NewImages(cfg ImageConfig) (*ImageClient, error) {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.ResponseHeaderTimeout = imageHeaderTimeout
-		client = &http.Client{Transport: transport}
+		client = providers.ImageHTTPClient()
 	}
 	download := cfg.Download
 	if download == nil {
