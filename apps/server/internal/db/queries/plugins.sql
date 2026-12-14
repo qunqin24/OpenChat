@@ -382,6 +382,7 @@ RETURNING id;
 SELECT media_type, data
 FROM tool_images
 WHERE id = sqlc.arg('id')
+  AND conversation_id = sqlc.arg('conversation_id')
   AND user_id = sqlc.arg('user_id');
 
 -- name: ListPluginCalls :many

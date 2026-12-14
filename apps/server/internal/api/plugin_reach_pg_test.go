@@ -128,8 +128,14 @@ func TestPluginReach(t *testing.T) {
 	imageID := (*details.Images)[0].Id
 	rec = httptest.NewRecorder()
 	s.GetToolImage(rec, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(asUser), scope.ConversationID, imageID)
-	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" {
-		t.Fatalf("image: %d %s", rec.Code, rec.Header().Get("Content-Type"))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" || rec.Header().Get("Content-Security-Policy") != "default-src 'none'; sandbox" {
+		t.Fatalf("image: %d %s csp=%q", rec.Code, rec.Header().Get("Content-Type"), rec.Header().Get("Content-Security-Policy"))
+	}
+	// Wrong conversation id must not serve the image even to the same owner.
+	rec = httptest.NewRecorder()
+	s.GetToolImage(rec, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(asUser), uuid.New(), imageID)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("wrong conversation image: got %d, want 404", rec.Code)
 	}
 	// The model sees it after the round's result.
 	built, err := agent.BuildContext([]sqlc.Message{

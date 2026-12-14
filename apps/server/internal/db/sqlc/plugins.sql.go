@@ -535,12 +535,14 @@ const getToolImage = `-- name: GetToolImage :one
 SELECT media_type, data
 FROM tool_images
 WHERE id = $1
-  AND user_id = $2
+  AND conversation_id = $2
+  AND user_id = $3
 `
 
 type GetToolImageParams struct {
-	ID     uuid.UUID `json:"id"`
-	UserID uuid.UUID `json:"user_id"`
+	ID             uuid.UUID `json:"id"`
+	ConversationID uuid.UUID `json:"conversation_id"`
+	UserID         uuid.UUID `json:"user_id"`
 }
 
 type GetToolImageRow struct {
@@ -550,7 +552,7 @@ type GetToolImageRow struct {
 
 // A picture a tool answered with, to its conversation's owner only.
 func (q *Queries) GetToolImage(ctx context.Context, arg GetToolImageParams) (GetToolImageRow, error) {
-	row := q.db.QueryRow(ctx, getToolImage, arg.ID, arg.UserID)
+	row := q.db.QueryRow(ctx, getToolImage, arg.ID, arg.ConversationID, arg.UserID)
 	var i GetToolImageRow
 	err := row.Scan(&i.MediaType, &i.Data)
 	return i, err

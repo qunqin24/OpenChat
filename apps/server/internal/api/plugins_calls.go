@@ -53,7 +53,11 @@ func (s *Server) ListPluginCalls(w http.ResponseWriter, r *http.Request, params 
 
 // GetToolImage serves a picture a tool answered with, to its conversation's owner.
 func (s *Server) GetToolImage(w http.ResponseWriter, r *http.Request, conversationId openapi_types.UUID, imageId openapi_types.UUID) {
-	row, err := s.q.GetToolImage(r.Context(), sqlc.GetToolImageParams{ID: imageId, UserID: auth.MustUser(r.Context()).ID})
+	row, err := s.q.GetToolImage(r.Context(), sqlc.GetToolImageParams{
+		ID:             imageId,
+		ConversationID: conversationId,
+		UserID:         auth.MustUser(r.Context()).ID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		httpx.Fail(w, r, httpx.NewError(http.StatusNotFound, "not_found", "no such image"))
 		return
@@ -65,5 +69,6 @@ func (s *Server) GetToolImage(w http.ResponseWriter, r *http.Request, conversati
 	w.Header().Set("Content-Type", row.MediaType)
 	w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	_, _ = w.Write(row.Data)
 }

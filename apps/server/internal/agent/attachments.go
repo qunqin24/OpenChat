@@ -342,7 +342,11 @@ func (ex *execution) withAttachments(ctx context.Context, messages []llm.Message
 				return byID, nil
 			},
 			toolImage: func(ctx context.Context, id uuid.UUID) ([]byte, error) {
-				row, err := r.q.GetToolImage(ctx, sqlc.GetToolImageParams{ID: id, UserID: ex.run.UserID})
+				row, err := r.q.GetToolImage(ctx, sqlc.GetToolImageParams{
+					ID:             id,
+					ConversationID: ex.run.ConversationID,
+					UserID:         ex.run.UserID,
+				})
 				return row.Data, err
 			},
 			accepts: func(string) bool { return true },
