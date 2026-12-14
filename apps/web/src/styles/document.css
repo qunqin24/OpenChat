@@ -1106,9 +1106,3 @@
 .chat-ui :is(.n-qb-body, .n-qb-row).is-showable { cursor: pointer; }
 .chat-ui :is(.n-qb-body, .n-qb-row).is-showable:hover .n-qb-text,
 .chat-ui :is(.n-qb-body, .n-qb-row).is-shown .n-qb-text { color: var(--n-text); }
-::highlight(n-quote) {
-  background-color: rgb(253 224 71 / 45%);
-}
-.dark ::highlight(n-quote) {
-  background-color: rgb(250 204 21 / 30%);
-}

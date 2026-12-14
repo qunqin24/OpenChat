@@ -1,11 +1,5 @@
 @import 'tailwindcss';
 
-/* Self-hosted so the font picker in /admin/settings/appearance works offline
-   and without a request to a third party. Variable builds: one file each,
-   every weight. */
-@import '@fontsource-variable/inter';
-@import '@fontsource-variable/manrope';
-
 /* chat-theme.css is the chat surface's base layer: tokens plus the layout every
    other chat sheet builds on. It is a local file, edited in place. The sheets
    after it (sidebar, typography, layout, ...) adapt it to OpenWebUI's visual

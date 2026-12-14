@@ -1,12 +1,9 @@
-import { createContext, useContext, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { CommandMenu } from '@/components/shadcn/command-menu'
+import { SearchContext } from './search-context'
 
-type SearchContextType = {
-  open: boolean
-  setOpen: React.Dispatch<React.SetStateAction<boolean>>
-}
-
-const SearchContext = createContext<SearchContextType | null>(null)
+// eslint-disable-next-line react-refresh/only-export-components
+export { useSearch } from './search-context'
 
 type SearchProviderProps = {
   children: React.ReactNode
@@ -32,15 +29,4 @@ export function SearchProvider({ children }: SearchProviderProps) {
       <CommandMenu />
     </SearchContext>
   )
-}
-
-// eslint-disable-next-line react-refresh/only-export-components
-export const useSearch = () => {
-  const searchContext = useContext(SearchContext)
-
-  if (!searchContext) {
-    throw new Error('useSearch has to be used within SearchProvider')
-  }
-
-  return searchContext
 }

@@ -33,6 +33,7 @@ export const adminKeys = {
   /** The site's skills; the hooks are hooks/use-skills.ts, shared with a person's own. */
   skills: () => [...adminKeys.all, 'skills'] as const,
   /** Plugins, and one plugin's tools. */
+  brandIcons: (query: string) => [...adminKeys.all, 'brand-icons', query] as const,
   plugins: () => [...adminKeys.all, 'plugins'] as const,
   pluginTools: (id: string) => [...adminKeys.all, 'plugins', id, 'tools'] as const,
   pluginSkills: (id: string) => [...adminKeys.all, 'plugins', id, 'skills'] as const,

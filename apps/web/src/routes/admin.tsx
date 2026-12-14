@@ -1,3 +1,8 @@
+// Self-hosted admin-only fonts: loaded only when the admin route chunk loads,
+// keeping the chat UI's initial payload free of fonts it never uses.
+import '@fontsource-variable/inter'
+import '@fontsource-variable/manrope'
+
 import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { AuthenticatedLayout } from '@/components/shadcn/layout/authenticated-layout'

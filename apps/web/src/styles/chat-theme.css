@@ -609,10 +609,6 @@
   background: var(--n-search-mark);
   color: inherit;
 }
-.chat-ui ::highlight(n-search) {
-  background-color: var(--n-search-mark);
-  color: inherit;
-}
 .chat-ui .n-palette-date {
   flex-shrink: 0;
   color: var(--n-text-3);

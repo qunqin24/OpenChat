@@ -1,0 +1,14 @@
+/* CSS Custom Highlight API rules for search hits and quoted passages.
+   Loaded alongside globals.css because Tailwind's optimizer doesn't parse
+   functional ::highlight() selectors yet. */
+.chat-ui ::highlight(n-search) {
+  background-color: var(--n-search-mark);
+  color: inherit;
+}
+
+::highlight(n-quote) {
+  background-color: rgb(253 224 71 / 45%);
+}
+.dark ::highlight(n-quote) {
+  background-color: rgb(250 204 21 / 30%);
+}

@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import React from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { ArrowRight, Laptop, Moon, Sun } from 'lucide-react'
-import { useSearch } from '@/features/admin/context/search-provider'
+import { useSearch } from '@/features/admin/context/search-context'
 import { useTheme } from '@/features/admin/context/theme-provider'
 import {
   CommandDialog,

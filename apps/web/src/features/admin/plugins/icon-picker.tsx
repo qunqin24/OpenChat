@@ -1,35 +1,15 @@
+import { useQuery } from '@tanstack/react-query'
 import { ChevronsUpDown, Loader2, X } from 'lucide-react'
 import { useState } from 'react'
-import type { SimpleIcon } from 'simple-icons'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/shadcn/ui/button'
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from '@/components/shadcn/ui/command'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/shadcn/ui/popover'
+import { adminKeys } from '@/features/admin/use-admin'
+import { searchIcons, type BrandIcon } from './brand-icons'
 
-/** One Simple Icons icon, as the picker gives it. */
-export interface BrandIcon {
-  slug: string
-  title: string
-  /** Without the #. */
-  hex: string
-  path: string
-}
-
-/** How many matches the list shows: the set has thousands. */
-const SHOWN = 60
-
-// The set is about 5 MB of paths: loaded the first time the picker opens, in
-// a chunk of its own, and never by the pages people use.
-let loading: Promise<BrandIcon[]> | null = null
-function loadIcons(): Promise<BrandIcon[]> {
-  loading ??= import('simple-icons').then((mod) =>
-    (Object.values(mod) as unknown[])
-      .filter((v): v is SimpleIcon => typeof v === 'object' && v !== null && 'path' in v && 'slug' in v)
-      .map(({ slug, title, hex, path }) => ({ slug, title, hex, path })),
-  )
-  return loading
-}
+export type { BrandIcon } from './brand-icons'
 
 /**
  * A brand icon from Simple Icons (simpleicons.org, CC0), searched by name. The
@@ -39,27 +19,22 @@ function loadIcons(): Promise<BrandIcon[]> {
 export function IconPicker({ slug, onPick }: { slug: string; onPick: (icon: BrandIcon | null) => void }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
-  const [icons, setIcons] = useState<BrandIcon[] | null>(null)
   const [query, setQuery] = useState('')
-
-  const openPicker = (next: boolean) => {
-    setOpen(next)
-    if (next && !icons) void loadIcons().then(setIcons)
-  }
   const q = query.trim().toLowerCase()
-  const matches = icons
-    ? icons
-        .filter((icon) => !q || icon.title.toLowerCase().includes(q) || icon.slug.includes(q))
-        .sort((a, b) => Number(!a.title.toLowerCase().startsWith(q)) - Number(!b.title.toLowerCase().startsWith(q)))
-        .slice(0, SHOWN)
-    : []
+  const { data: matches, isError } = useQuery({
+    queryKey: adminKeys.brandIcons(q),
+    queryFn: async () => searchIcons(await import('virtual:brand-icons'), q),
+    enabled: open,
+    staleTime: Infinity,
+    networkMode: 'always',
+  })
 
   return (
     <div className="flex gap-2">
       {/* Modal: the picker sits in the plugin's Sheet, whose scroll lock
           swallows the wheel over anything outside it, the list portalled to
           <body> included; a modal popover is a scroll layer of its own. */}
-      <Popover open={open} onOpenChange={openPicker} modal>
+      <Popover open={open} onOpenChange={setOpen} modal>
         <PopoverTrigger asChild>
           <Button type="button" variant="outline" className="flex-1 justify-between font-normal">
             <span className={slug ? '' : 'text-muted-foreground'}>{slug || t('admin.plugins.icon-none')}</span>
@@ -70,9 +45,11 @@ export function IconPicker({ slug, onPick }: { slug: string; onPick: (icon: Bran
           <Command shouldFilter={false}>
             <CommandInput placeholder={t('admin.plugins.icon-search')} value={query} onValueChange={setQuery} />
             <CommandList>
-              {!icons ? (
+              {isError ? (
+                <p className="text-muted-foreground py-6 text-center text-sm">{t('state.error')}</p>
+              ) : !matches ? (
                 <div className="text-muted-foreground flex items-center justify-center gap-2 py-6 text-sm">
-                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                  <Loader2 data-motion="essential" className="size-4 animate-spin" aria-hidden="true" />
                   {t('admin.plugins.icon-loading')}
                 </div>
               ) : (

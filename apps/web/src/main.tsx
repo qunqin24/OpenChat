@@ -18,6 +18,7 @@ import { applyTheme, useUIStore } from '@/stores/ui-store'
 
 import 'streamdown/styles.css'
 import '@/styles/globals.css'
+import '@/styles/highlights.css'
 import { followDeletions } from '@/lib/conversation-sync'
 
 function App() {

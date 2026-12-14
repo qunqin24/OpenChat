@@ -9,3 +9,8 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv
 }
+
+declare module 'virtual:brand-icons' {
+  export const icons: { slug: string; title: string; hex: string; page: number }[]
+  export const pages: (() => Promise<Record<string, string>>)[]
+}

@@ -9,6 +9,9 @@ import { tanstackRouter } from '@tanstack/router-plugin/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 
+import { brandIcons } from './build/brand-icons.ts'
+import { markdownChunks } from './build/markdown-chunks.ts'
+
 const brotli = promisify(brotliCompress)
 const gzipAsync = promisify(gzip)
 
@@ -125,6 +128,8 @@ export default defineConfig({
     tanstackRouter({ target: 'react', autoCodeSplitting: true }),
     react(),
     tailwindcss(),
+    brandIcons(),
+    markdownChunks(),
     pdfjsAssets(),
     precompress(),
   ],
@@ -145,5 +150,19 @@ export default defineConfig({
   },
   build: {
     sourcemap: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          includeDependenciesRecursively: false,
+          groups: [
+            { name: 'react-dom', test: /\/node_modules\/(react-dom|scheduler)\// },
+            { name: 'markdown-parser', test: /\/node_modules\/(parse5|entities|micromark[^/]*)\// },
+            { name: 'cpp-macro', test: /\/@shikijs\/langs\/dist\/cpp-macro\.mjs$/ },
+            { name: 'emacs-stdlib', test: /emacs-lisp\.mjs\?stdlib$/ },
+            { name: 'mermaid-runtime', test: /\?langium$/ },
+          ],
+        },
+      },
+    },
   },
 })
