@@ -1,8 +1,5 @@
 import { isOpenChatError, type Task } from '@openchat/api-client'
-import type { DrawerNavigationProp } from '@react-navigation/drawer'
-import type { ParamListBase } from '@react-navigation/native'
-import { router, useNavigation } from 'expo-router'
-import { AlarmClock, Menu, MoreHorizontal, Plus } from 'lucide-react-native'
+import { AlarmClock, MoreHorizontal, Plus } from 'lucide-react-native'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
@@ -11,11 +8,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { describeSchedule, emptyForm, formatWhen, formOf, taskIdeas, type TaskForm } from '@openchat/chat-core/tasks'
 
 import { Button } from '@/components/Button'
-import { HeaderIcon, PageHeader } from '@/components/HeaderPill'
+import { HEADER, HeaderIcon, PageHeader, PageTitle, useTitlePassed } from '@/components/Header'
 import { Sheet, SheetOption } from '@/components/Sheet'
 import { TaskEditor } from '@/components/tasks/TaskEditor'
 import { useChatFeatures } from '@/hooks/models'
 import { useDeleteTask, useRunTask, useTasks, useUpdateTask } from '@/hooks/tasks'
+import { showChat } from '@/lib/show-chat'
 import { toast } from '@/lib/toast'
 import { useColors } from '@/theme'
 
@@ -29,7 +27,7 @@ export default function TasksScreen() {
   const { t } = useTranslation()
   const colors = useColors()
   const insets = useSafeAreaInsets()
-  const navigation = useNavigation<DrawerNavigationProp<ParamListBase>>()
+  const { passed, onScroll } = useTitlePassed()
   const features = useChatFeatures()
   const off = features.data?.scheduledTasks === false
   const tasks = useTasks(!off)
@@ -60,23 +58,13 @@ export default function TasksScreen() {
     ])
 
   return (
-    <View style={[styles.page, { backgroundColor: colors.bg, paddingTop: insets.top }]}>
-      <PageHeader
-        title={t('tasks.title')}
-        left={
-          <HeaderIcon onPress={() => navigation.openDrawer()} label={t('chat.sidebar.open')}>
-            <Menu size={20} color={colors.text} />
-          </HeaderIcon>
-        }
-        right={
-          !off && items.length > 0 ? (
-            <HeaderIcon disabled={full} onPress={() => openNew()} label={t('tasks.new')}>
-              <Plus size={20} color={colors.text} />
-            </HeaderIcon>
-          ) : undefined
-        }
-      />
-      <ScrollView contentContainerStyle={[styles.body, { paddingBottom: insets.bottom + 24 }]}>
+    <View style={[styles.page, { backgroundColor: colors.bg }]}>
+      <ScrollView
+        onScroll={onScroll}
+        scrollEventThrottle={32}
+        contentContainerStyle={[styles.body, { paddingTop: insets.top + HEADER + 14, paddingBottom: insets.bottom + 24 }]}
+      >
+        <PageTitle>{t('tasks.title')}</PageTitle>
         {off ? (
           <Text style={[styles.note, { color: colors.text2 }]}>{t('tasks.off')}</Text>
         ) : tasks.isPending ? (
@@ -119,6 +107,17 @@ export default function TasksScreen() {
           </>
         )}
       </ScrollView>
+      <PageHeader
+        title={t('tasks.title')}
+        passed={passed}
+        right={
+          !off && items.length > 0 ? (
+            <HeaderIcon disabled={full} onPress={() => openNew()} label={t('tasks.new')}>
+              <Plus size={22} color={colors.text} />
+            </HeaderIcon>
+          ) : undefined
+        }
+      />
 
       {acting ? (
         <TaskActions
@@ -133,8 +132,8 @@ export default function TasksScreen() {
   )
 }
 
-/** A task's conversation, in the chat screen. */
-const openChat = (task: Task) => router.navigate({ pathname: '/', params: { id: task.conversationId } })
+/** A task's conversation, in the chat screen under this page. */
+const openChat = (task: Task) => showChat(task.conversationId ?? undefined)
 
 function TaskRow({ task, onMore }: { task: Task; onMore: () => void }) {
   const { t, i18n } = useTranslation()
@@ -148,7 +147,7 @@ function TaskRow({ task, onMore }: { task: Task; onMore: () => void }) {
   return (
     <View style={[styles.row, task.status !== 'active' && styles.idle]}>
       <Pressable style={styles.rowMain} onPress={() => openChat(task)}>
-        <AlarmClock size={18} color={colors.text2} />
+        <AlarmClock size={22} color={colors.text} />
         <View style={styles.rowText}>
           <Text style={[styles.rowTitle, { color: colors.text }]} numberOfLines={1}>
             {task.title}
@@ -213,19 +212,19 @@ function TaskActions({ task, onClose, onEdit, onDelete }: { task: Task; onClose:
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
-  body: { paddingHorizontal: 16, paddingTop: 8, gap: 6 },
+  body: { paddingHorizontal: 20, gap: 6 },
   spinner: { marginTop: 40 },
   note: { fontSize: 14, lineHeight: 21, textAlign: 'center' },
   empty: { alignItems: 'stretch', gap: 12, paddingTop: 24 },
   emptyIcon: { alignSelf: 'center', width: 64, height: 64, borderRadius: 32, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
   emptyTitle: { fontSize: 18, fontWeight: '600', textAlign: 'center' },
   idea: { padding: 14, borderRadius: 16, gap: 2 },
-  section: { fontSize: 12, marginTop: 18, marginBottom: 4, paddingHorizontal: 4 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12, paddingHorizontal: 4 },
+  section: { fontSize: 13, fontWeight: '500', marginTop: 18, marginBottom: 2 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10 },
   idle: { opacity: 0.6 },
-  rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 14 },
   rowText: { flex: 1, gap: 2 },
-  rowTitle: { fontSize: 15, fontWeight: '500' },
-  rowSub: { fontSize: 12, lineHeight: 17 },
+  rowTitle: { fontSize: 16, lineHeight: 23 },
+  rowSub: { fontSize: 13, lineHeight: 19 },
   foot: { fontSize: 12, textAlign: 'center', marginTop: 16 },
 })

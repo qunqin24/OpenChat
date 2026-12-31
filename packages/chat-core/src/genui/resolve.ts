@@ -24,10 +24,10 @@ export interface Resolved {
   issues: string[]
 }
 
-const components = new Map(genuiCatalog.components.map((c) => [c.name, c]))
+export const components = new Map(genuiCatalog.components.map((c) => [c.name, c]))
 
 /** Bounds against a block that would draw without end. */
-const MAX_NODES = 400
+export const MAX_NODES = 400
 
 /**
  * Builds the tree from a parsed block. While streaming (`complete` false), a
@@ -163,7 +163,7 @@ function bindArguments(component: GenUIComponent, call: Extract<Value, { kind: '
 }
 
 /** Converts plain data to a parameter's type, or undefined when it cannot be. */
-function coerce(param: GenUIParam, value: unknown): unknown {
+export function coerce(param: GenUIParam, value: unknown): unknown {
   switch (param.type) {
     case 'string':
     case 'markdown':
@@ -177,10 +177,16 @@ function coerce(param: GenUIParam, value: unknown): unknown {
       if (param.max !== undefined) out = Math.min(param.max, out)
       return out
     }
+    case 'scalar':
+      return ['string', 'number', 'boolean'].includes(typeof value) ? value : undefined
+    case 'options':
+      return Array.isArray(value) ? value.map(toOption).filter((option) => option !== null) : undefined
     case 'boolean':
       return typeof value === 'boolean' ? value : undefined
     case 'enum':
       return typeof value === 'string' && param.values?.includes(value) ? value : undefined
+    case 'icon':
+      return typeof value === 'string' && genuiCatalog.icons.includes(value) ? value : undefined
     case 'strings':
       return Array.isArray(value) ? value.filter(isCell).map(String) : undefined
     case 'numbers':
@@ -209,6 +215,21 @@ function coerce(param: GenUIParam, value: unknown): unknown {
     default:
       return undefined
   }
+}
+
+/** An option of a Select: its value, and the label it goes by. */
+export interface Option {
+  value: string | number | boolean
+  label: string
+}
+
+function toOption(value: unknown): Option | null {
+  if (isCell(value)) return { value, label: String(value) }
+  if (!value || typeof value !== 'object') return null
+  const { value: own, label } = value as { value?: unknown; label?: unknown }
+  const chosen = own ?? label
+  if (!isCell(chosen) && typeof chosen !== 'boolean') return null
+  return { value: chosen, label: isCell(label) ? String(label) : String(chosen) }
 }
 
 function isCell(value: unknown): value is Cell {

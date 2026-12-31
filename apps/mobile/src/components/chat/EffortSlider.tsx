@@ -2,6 +2,7 @@ import type { ReasoningEffort } from '@openchat/api-client'
 import MaskedViewClass from '@react-native-masked-view/masked-view'
 import { BlurView } from 'expo-blur'
 import * as Haptics from 'expo-haptics'
+import { ChevronRight } from 'lucide-react-native'
 import { useEffect, useState, type ComponentRef, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { BackHandler, Pressable, StyleSheet, Text, useColorScheme, useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native'
@@ -11,22 +12,27 @@ import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
 
+import { Press } from '@/components/Press'
 import { useColors } from '@/theme'
 
 /** How long the layer takes to come or go, in ms. */
 const FADE_MS = 180
-const TRACK_HEIGHT = 64
-const KNOB = 46
-/** From the track's edge to the knob's, at either end. */
-const INSET = 9
-const MAX_TRACK = 320
+const TRACK_HEIGHT = 68
+const KNOB = 40
+/** The ink's end, which the knob sits in with an even edge around it. */
+const CAP = 48
+/** From the track's edge to the ink, all round. */
+const INSET = (TRACK_HEIGHT - CAP) / 2
+/** From either edge of the screen to the track. */
+const SIDE = 24
+const MAX_TRACK = 420
 const SPRING = { damping: 18, stiffness: 260, mass: 0.8 }
 /** How much of the screen, from the foot, the blur covers; the rest stays clear. */
 const REGION_SHARE = 0.55
 const REGION_MAX = 480
-/** Where the capsule stands from the foot of the screen: above the composer, or with the keyboard up, just above the keyboard. */
-const STAGE_BOTTOM = 112
-const STAGE_OVER_KEYBOARD = 24
+/** Where the capsule stands, where the message box does: clear of the gesture bar, or with the keyboard up, just above that. */
+const STAGE_BOTTOM = 18
+const STAGE_OVER_KEYBOARD = 18
 /** How hard the blur is where it is full, at the foot of the region. */
 const BLUR = 55
 
@@ -36,6 +42,9 @@ interface Props {
   levels: ReasoningEffort[]
   value: ReasoningEffort
   onPick: (effort: ReasoningEffort) => void
+  /** The model's name, over the capsule; tapped, it opens the models. */
+  model: string
+  onModel: () => void
   onClose: () => void
   /** The page to blur behind the layer (expo-blur's BlurTargetView on Android). */
   blurTarget: RefObject<ComponentRef<typeof View> | null>
@@ -44,14 +53,17 @@ interface Props {
 /**
  * Thinking effort as a capsule over the page, whose lower part blurs: ink fills from the left
  * up to the knob, which a drag or a tap moves to the nearest level - the
- * higher, the fuller. The level's name stands above it; each new level ticks
- * the phone, and letting go sets it. A tap anywhere else, or back, closes.
+ * higher, the fuller. The model and the level's name stand above it, the way to
+ * the other models; each new level ticks the phone, and letting go sets it. It
+ * takes the message box's place, which fades from under it (ChatView). A tap anywhere else, or back, closes.
  *
  * Not a Modal: on Android a blur sees only its own window, so this lies over
  * the chat in the chat's own window.
  */
-export function EffortSlider({ open, levels, value, onPick, onClose, blurTarget }: Props) {
+export function EffortSlider({ open, levels, value, onPick, model, onModel, onClose, blurTarget }: Props) {
   const reduced = useReducedMotion()
+  const insets = useSafeAreaInsets()
+  const resting = insets.bottom + STAGE_BOTTOM
   // Still on screen while it fades out after `open` turned false.
   const [mounted, setMounted] = useState(open)
   const shown = useSharedValue(0)
@@ -86,7 +98,7 @@ export function EffortSlider({ open, levels, value, onPick, onClose, blurTarget 
   // composer, which is blurred with the page.
   const keyboard = useReanimatedKeyboardAnimation()
   const aboveKeyboard = useAnimatedStyle(() => ({ bottom: -keyboard.height.value }))
-  const stageAt = useAnimatedStyle(() => ({ bottom: STAGE_BOTTOM - (STAGE_BOTTOM - STAGE_OVER_KEYBOARD) * keyboard.progress.value - keyboard.height.value }))
+  const stageAt = useAnimatedStyle(() => ({ bottom: resting + (STAGE_OVER_KEYBOARD - resting) * keyboard.progress.value - keyboard.height.value }))
 
   if (!mounted) return null
   return (
@@ -95,7 +107,7 @@ export function EffortSlider({ open, levels, value, onPick, onClose, blurTarget 
         <Backdrop blurTarget={blurTarget} onClose={onClose} shown={shown} lift={aboveKeyboard} />
       </Animated.View>
       <Animated.View style={[styles.stage, stageAt, rise]} pointerEvents="box-none">
-        <Track levels={levels} value={value} onPick={onPick} />
+        <Track levels={levels} value={value} onPick={onPick} model={model} onModel={onModel} />
       </Animated.View>
     </View>
   )
@@ -125,7 +137,7 @@ function Backdrop({ blurTarget, onClose, shown, lift }: { blurTarget: Props['blu
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityRole="button" accessibilityLabel={t('settings.close')} />
       <Animated.View pointerEvents="none" style={[styles.region, { height }, lift]}>
         {/* Android 12 and later blur; older ones get the wash alone. */}
-        <MaskedView style={StyleSheet.absoluteFill} maskElement={<Ramp id="mask" color="#000" stops={[[0, 0], [0.55, 1], [1, 1]]} />}>
+        <MaskedView style={StyleSheet.absoluteFill} maskElement={<Ramp id="mask" color="#000" stops={[[0, 0], [0.32, 1], [1, 1]]} />}>
           <AnimatedBlurView
             style={StyleSheet.absoluteFill}
             blurTarget={blurTarget}
@@ -135,7 +147,7 @@ function Backdrop({ blurTarget, onClose, shown, lift }: { blurTarget: Props['blu
             tint={dark ? 'dark' : 'systemChromeMaterialLight'}
           />
         </MaskedView>
-        <Ramp id="wash" color={colors.bg} stops={[[0, 0], [0.55, 0.6], [1, 0.85]]} />
+        <Ramp id="wash" color={colors.bg} stops={[[0, 0], [0.32, 0.6], [1, 0.88]]} />
       </Animated.View>
     </>
   )
@@ -163,14 +175,13 @@ function Ramp({ id, color, stops }: { id: string; color: string; stops: [number,
   )
 }
 
-function Track({ levels, value, onPick }: Pick<Props, 'levels' | 'value' | 'onPick'>) {
+function Track({ levels, value, onPick, model, onModel }: Pick<Props, 'levels' | 'value' | 'onPick' | 'model' | 'onModel'>) {
   const { t } = useTranslation()
   const colors = useColors()
   const reduced = useReducedMotion()
   const window = useWindowDimensions()
-  const insets = useSafeAreaInsets()
-  const width = Math.min(MAX_TRACK, window.width - 64)
-  const span = width - INSET * 2 - KNOB
+  const width = Math.min(MAX_TRACK, window.width - SIDE * 2)
+  const span = width - INSET * 2 - CAP
   const count = levels.length
   const stopAt = (i: number) => INSET + (span * i) / Math.max(1, count - 1)
 
@@ -190,7 +201,7 @@ function Track({ levels, value, onPick }: Pick<Props, 'levels' | 'value' | 'onPi
 
   const move = (to: number) => {
     'worklet'
-    const i = Math.round(Math.min(1, Math.max(0, (to - INSET - KNOB / 2) / span)) * (count - 1))
+    const i = Math.round(Math.min(1, Math.max(0, (to - INSET - CAP / 2) / span)) * (count - 1))
     if (i === current.value) return
     current.value = i
     const target = INSET + (span * i) / Math.max(1, count - 1)
@@ -214,8 +225,8 @@ function Track({ levels, value, onPick }: Pick<Props, 'levels' | 'value' | 'onPi
     },
   })
 
-  const knob = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }] }))
-  const fill = useAnimatedStyle(() => ({ width: x.value + KNOB - 3 }))
+  const knob = useAnimatedStyle(() => ({ transform: [{ translateX: x.value + (CAP - KNOB) / 2 }] }))
+  const fill = useAnimatedStyle(() => ({ width: x.value - INSET + CAP }))
 
   const step = (by: number) => {
     const i = Math.min(count - 1, Math.max(0, index + by))
@@ -227,8 +238,14 @@ function Track({ levels, value, onPick }: Pick<Props, 'levels' | 'value' | 'onPi
   const name = (level: ReasoningEffort | undefined) => (level ? t(`chat.thinking.${level}`) : '')
 
   return (
-    <View style={[styles.center, { marginBottom: insets.bottom }]}>
-      <Text style={[styles.label, { color: colors.text }]}>{name(levels[index])}</Text>
+    <View style={styles.center}>
+      <Press onPress={onModel} scale={0.97} tint={colors.press} accessibilityRole="button" accessibilityLabel={`${t('chat.model.pick')}, ${model}`} style={styles.heading}>
+        <Text style={[styles.label, styles.model, { color: colors.text }]} numberOfLines={1}>
+          {model}
+        </Text>
+        <Text style={[styles.label, { color: colors.text3 }]}>{name(levels[index])}</Text>
+        <ChevronRight size={18} color={colors.text3} strokeWidth={2.2} />
+      </Press>
       <GestureDetector gesture={pan}>
         <View
           accessible
@@ -237,14 +254,14 @@ function Track({ levels, value, onPick }: Pick<Props, 'levels' | 'value' | 'onPi
           accessibilityValue={{ text: name(levels[index]) }}
           accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
           onAccessibilityAction={(event) => step(event.nativeEvent.actionName === 'increment' ? 1 : -1)}
-          style={[styles.track, { width, backgroundColor: colors.card, borderColor: colors.line }]}
+          style={[styles.track, { width, backgroundColor: colors.card, boxShadow: colors.lifted }]}
         >
           <Animated.View style={[styles.fill, { backgroundColor: colors.accent }, fill]} />
           {levels.map((level, i) => (
             <View
               key={level}
               pointerEvents="none"
-              style={[styles.dot, { left: stopAt(i) + KNOB / 2 - 4, backgroundColor: i <= index ? colors.accentFg : colors.text3, opacity: i <= index ? 0.4 : 0.5 }]}
+              style={[styles.dot, { left: stopAt(i) + CAP / 2 - 5, backgroundColor: i <= index ? colors.accentFg : colors.track, opacity: i <= index ? 0.28 : 1 }]}
             />
           ))}
           <Animated.View pointerEvents="none" style={[styles.knob, { backgroundColor: colors.accentFg }, knob]} />
@@ -255,21 +272,18 @@ function Track({ levels, value, onPick }: Pick<Props, 'levels' | 'value' | 'onPi
 }
 
 const styles = StyleSheet.create({
-  // Just above the composer, which stays visible under the blur.
   stage: { position: 'absolute', left: 0, right: 0 },
   region: { position: 'absolute', left: 0, right: 0, bottom: 0 },
-  center: { alignItems: 'center' },
-  label: { fontSize: 22, lineHeight: 28, fontWeight: '700', marginBottom: 16 },
-  track: {
-    height: TRACK_HEIGHT,
-    borderRadius: TRACK_HEIGHT / 2,
-    borderWidth: StyleSheet.hairlineWidth,
-    // boxShadow, not elevation: Android draws an elevation shadow apart from
-    // the view, and it stayed behind as a grey smudge while the capsule faded.
-    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.12)',
-  },
-  fill: { position: 'absolute', left: 6, top: 6, bottom: 6, borderRadius: (TRACK_HEIGHT - 12) / 2 },
-  dot: { position: 'absolute', top: TRACK_HEIGHT / 2 - 4, width: 8, height: 8, borderRadius: 4 },
+  center: { alignItems: 'center', paddingHorizontal: SIDE },
+  heading: { flexDirection: 'row', alignItems: 'center', gap: 7, height: 44, paddingHorizontal: 14, marginBottom: 12, maxWidth: '100%' },
+  label: { fontSize: 21, lineHeight: 28, fontWeight: '600' },
+  model: { flexShrink: 1 },
+  // Its shadow is boxShadow, not elevation: Android draws an elevation shadow
+  // apart from the view, and it stayed behind as a grey smudge while the
+  // capsule faded.
+  track: { height: TRACK_HEIGHT, borderRadius: TRACK_HEIGHT / 2 },
+  fill: { position: 'absolute', left: INSET, top: INSET, bottom: INSET, borderRadius: CAP / 2 },
+  dot: { position: 'absolute', top: TRACK_HEIGHT / 2 - 5, width: 10, height: 10, borderRadius: 5 },
   knob: {
     position: 'absolute',
     top: (TRACK_HEIGHT - KNOB) / 2,

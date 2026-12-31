@@ -17,6 +17,7 @@ describe('skill mentions', () => {
   it('finds the /… being typed at the caret', () => {
     expect(mentionAt('/wee', 4)).toEqual({ query: 'wee', start: 0 })
     expect(mentionAt('写个 /Wee', 7)).toEqual({ query: 'wee', start: 3 })
+    expect(mentionAt('／wee', 4)).toEqual({ query: 'wee', start: 0 })
     expect(mentionAt('@文件', 3)).toBeNull()
     expect(mentionAt('see a/b', 7)).toBeNull()
     expect(mentionAt('mail a@b.c', 10)).toBeNull()

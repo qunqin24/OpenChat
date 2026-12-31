@@ -1,8 +1,9 @@
 import { CircleAlert, Eye, EyeOff } from 'lucide-react-native'
-import { useState, type ComponentRef, type Ref } from 'react'
-import { Pressable, StyleSheet, Text, TextInput, View, type TextInputProps } from 'react-native'
+import { useState, type Ref } from 'react'
+import { Pressable, StyleSheet, Text, View, type TextInputProps } from 'react-native'
 import { useTranslation } from 'react-i18next'
 
+import { TextInput, type InputHandle } from '@/components/TextInput'
 import { useColors } from '@/theme'
 
 interface Props extends Omit<TextInputProps, 'style'> {
@@ -15,7 +16,7 @@ interface Props extends Omit<TextInputProps, 'style'> {
   ref?: Ref<FieldInput>
 }
 
-export type FieldInput = ComponentRef<typeof TextInput>
+export type FieldInput = InputHandle
 
 /** One label and input, filled rather than outlined (the web's AuthField). */
 export function AuthField({ label, hint, error, secret, onFocus, onBlur, ref, ...props }: Props) {

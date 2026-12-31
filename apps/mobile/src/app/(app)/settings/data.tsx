@@ -127,7 +127,7 @@ function kindColor(kind: components['schemas']['MyStorage']['kinds'][number]['ki
 }
 
 const styles = StyleSheet.create({
-  storage: { padding: 16, gap: 12 },
+  storage: { paddingHorizontal: 20, paddingVertical: 12, gap: 12 },
   used: { fontSize: 15 },
   bar: { flexDirection: 'row', height: 8, borderRadius: 4, overflow: 'hidden' },
   legend: { flexDirection: 'row', flexWrap: 'wrap', gap: 14 },

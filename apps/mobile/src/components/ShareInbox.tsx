@@ -1,8 +1,8 @@
 import { getInfoAsync } from 'expo-file-system/legacy'
-import { router } from 'expo-router'
 import { useShareIntentContext, type ShareIntent } from 'expo-share-intent'
 import { useEffect } from 'react'
 
+import { showChat } from '@/lib/show-chat'
 import { useShared, type Shared } from '@/lib/shared'
 
 /**
@@ -23,7 +23,7 @@ export function ShareInbox() {
       resetShareIntent()
       if (!shared.text && shared.files.length === 0) return
       put(shared)
-      router.navigate({ pathname: '/', params: { n: String(Date.now()) } })
+      showChat()
     })
     return () => {
       cancelled = true

@@ -4,6 +4,8 @@ import { Dialog } from 'radix-ui'
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { skillFilePath, sortSkillFiles } from '@openchat/chat-core/skills'
+
 import { fetchSkillVersion, skillTemplate, useSaveSkill, useSkill, useSkillVersions } from '@/hooks/use-skills'
 import { useSkillErrorText } from '@/hooks/use-skill-errors'
 import { cn } from '@/lib/utils'
@@ -78,7 +80,7 @@ function Editor({ id, initial, onClose }: { id: string | null; initial: SkillFil
   const { t, i18n } = useTranslation()
   const save = useSaveSkill('me')
   const errorText = useSkillErrorText()
-  const [files, setFiles] = useState<SkillFile[]>(() => sortFiles(initial))
+  const [files, setFiles] = useState<SkillFile[]>(() => sortSkillFiles(initial))
   const [current, setCurrent] = useState('SKILL.md')
   const [adding, setAdding] = useState<string | null>(null)
   const [error, setError] = useState<string>()
@@ -90,7 +92,7 @@ function Editor({ id, initial, onClose }: { id: string | null; initial: SkillFil
     if (!id || !versionId) return
     try {
       const version = await fetchSkillVersion('me', id, versionId)
-      setFiles(sortFiles(version.files))
+      setFiles(sortSkillFiles(version.files))
       setCurrent('SKILL.md')
       setError(undefined)
     } catch (failure) {
@@ -99,7 +101,7 @@ function Editor({ id, initial, onClose }: { id: string | null; initial: SkillFil
   }
 
   const file = files.find((f) => f.path === current) ?? files[0]
-  const changed = JSON.stringify(files) !== JSON.stringify(sortFiles(initial))
+  const changed = JSON.stringify(files) !== JSON.stringify(sortSkillFiles(initial))
   const ready = (id === null || changed) && !save.isPending
 
   const edit = (content: string) => {
@@ -108,12 +110,12 @@ function Editor({ id, initial, onClose }: { id: string | null; initial: SkillFil
   }
 
   const addFile = () => {
-    const path = (adding ?? '').trim().replace(/^\.?\//, '')
+    const path = skillFilePath(adding ?? '')
     if (!path) return
     if (files.some((f) => f.path === path)) {
       setCurrent(path)
     } else {
-      setFiles((list) => sortFiles([...list, { path, content: '' }]))
+      setFiles((list) => sortSkillFiles([...list, { path, content: '' }]))
       setCurrent(path)
     }
     setAdding(null)
@@ -241,13 +243,6 @@ function Editor({ id, initial, onClose }: { id: string | null; initial: SkillFil
         </button>
       </footer>
     </form>
-  )
-}
-
-/** SKILL.md first, then the rest by path. */
-function sortFiles(files: SkillFile[]): SkillFile[] {
-  return [...files].sort((a, b) =>
-    a.path === 'SKILL.md' ? -1 : b.path === 'SKILL.md' ? 1 : a.path.localeCompare(b.path),
   )
 }
 

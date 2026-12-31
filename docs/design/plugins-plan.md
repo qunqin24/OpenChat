@@ -48,7 +48,7 @@
 - **Notion**（2026-11-06）：官方托管的 MCP 服务 `https://mcp.notion.com/mcp`，每人用自己的账号授权、选工作区。实测它的受保护资源元数据指向 `https://mcp.notion.com` 自己，有 `registration_endpoint`，所以不用注册 OAuth App：第一个连接的人当场动态注册，之后共用这个客户端；只有一个 scope `default`，不填。工具名带连字符（`notion-search`、`notion-fetch`……），CodeMode 目录按 `tools.notion["notion-search"]` 写出。带技能 `notion-work`：先搜后读、数据库先读结构再查、改页面用定点替换并看 `warnings`、注意速率限制。
 - **又一批进程内的内置插件**（2026-11-03）：OpenAlex（论文的引用、参考文献、学者，`plugins/openalex`；按每日额度计费，不填 key 时同一 IP 的人共用很小的免费额度，所以插件的认证方式是「请求头」，管理员把 key 填成值，服务当 `api_key` 发）、天气（Open-Meteo，`plugins/weather`；按名字查地点时按名字的文字选语言，地理编码只匹配所问语言的名字；Open-Meteo 对非商业用途免费）、维基百科（`plugins/wikipedia`；`zh` 转简体，`zh-tw`/`zh-hk` 繁体，给出条目在其他语言的标题）、Hacker News（`plugins/hackernews`，Algolia 的接口；讨论按楼层顺序给，最多 2 万字）。各带一个技能。共用 `plugins/localkit`。
 - linux.do（2026-11-03 评估，不做）：它全站对非浏览器客户端开 Cloudflare 验证，现成的 linuxdo-mcp 靠用户本机 Chrome 的 `cf_clearance` 过盾；放到服务器上只能让无界面浏览器伪装成真人去过盾，这等于绕过站点的机器人检测，不做。管理员可以自己部署后当普通远程插件接入。
-- **图标**用 Simple Icons（simpleicons.org，CC0，npm `simple-icons`）。后台表单里按名字搜索挑选，图标库约 5 MB，只在打开挑选框时按需加载；选中后把 slug、SVG 路径和品牌色存进插件（`icon_slug`、`icon_path`、`icon_color`），用户的插件页直接画存下的路径，不加载图标库。路径只允许 SVG 路径命令和数字（服务端校验）。图标画在品牌色的方块上，浅色品牌用深色图形（`lib/plugin-icon.ts`）。没有图标时显示标志文字。内置插件的图标在后来的版本里补上时，只填给还没有图标的行，不覆盖管理员选的。
+- **图标**用 Simple Icons（simpleicons.org，CC0，npm `simple-icons`）。后台表单里按名字搜索挑选，图标库约 5 MB，只在打开挑选框时按需加载；选中后把 slug、SVG 路径和品牌色存进插件（`icon_slug`、`icon_path`、`icon_color`），用户的插件页直接画存下的路径，不加载图标库。路径只允许 SVG 路径命令和数字（服务端校验）。图标画在品牌色的方块上，浅色品牌用深色图形（`chat-core/src/plugin-icon.ts`）。没有图标时显示标志文字。内置插件的图标在后来的版本里补上时，只填给还没有图标的行，不覆盖管理员选的。
 
 ## 3. 范围
 

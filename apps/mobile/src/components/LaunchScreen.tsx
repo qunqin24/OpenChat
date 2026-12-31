@@ -1,5 +1,4 @@
-import { StatusBar } from 'expo-status-bar'
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Pressable, StyleSheet, Text, useColorScheme, useWindowDimensions } from 'react-native'
 import Animated, {
@@ -20,10 +19,10 @@ import { LogoMark } from './LogoMark'
 /**
  * The web's sign-in panel (apps/web auth.css, components/auth/Ripples.tsx)
  * as the app's opening, timed as the web times it, in ms: the ink panel grows
- * in from a smaller block (0-700), the rings unfold inside it from a point on
+ * in from a smaller block until it is the whole screen (0-700), the rings unfold inside it from a point on
  * its right edge (from 450, one every 40, each over 1800), the name and then
- * the claim fade in (1700, 1900); held a moment, the panel draws back and
- * fades (from 3000), leaving the app. Shown on every cold start, over the
+ * the claim fade in (1700, 1900); held a moment, it all fades (from 3000),
+ * leaving the app. Shown on every cold start, over the
  * system's splash, until the session is known too; a tap ends it early.
  */
 const GROW = 700
@@ -45,7 +44,7 @@ const rippleEase = Easing.bezierFn(0.12, 0.75, 0.2, 1)
 
 const AnimatedCircle = Animated.createAnimatedComponent(Circle)
 
-export function LaunchScreen({ ready, onShown }: { ready: boolean; onShown: () => void }) {
+export function LaunchScreen({ ready, onShown, onLeave }: { ready: boolean; onShown: () => void; onLeave: () => void }) {
   const { t } = useTranslation()
   const dark = useColorScheme() === 'dark'
   const window = useWindowDimensions()
@@ -62,8 +61,10 @@ export function LaunchScreen({ ready, onShown }: { ready: boolean; onShown: () =
       if (finished) runOnJS(setPlayed)(true)
     })
   }, [clock, reduced])
+  const left = useEffectEvent(onLeave)
   useEffect(() => {
     if (!played || !ready) return
+    left()
     leave.value = withTiming(1, { duration: reduced ? 1 : LEAVE, easing: Easing.bezier(0.4, 0, 0.2, 1) }, (finished) => {
       if (finished) runOnJS(setGone)(true)
     })
@@ -71,19 +72,15 @@ export function LaunchScreen({ ready, onShown }: { ready: boolean; onShown: () =
 
   const panel = useAnimatedStyle(() => {
     const grown = growEase(Math.min(1, clock.value / GROW))
-    return {
-      opacity: (reduced ? 1 : grown) * (1 - leave.value),
-      transform: [{ scale: (reduced ? 1 : 0.6 + 0.4 * grown) * (1 - 0.08 * leave.value) }],
-    }
+    // Rounded while it is a block on the page; square once its corners are the screen's.
+    return reduced ? {} : { opacity: grown, borderRadius: 40 * (1 - grown), transform: [{ scale: 0.6 + 0.4 * grown }] }
   })
-  const page = useAnimatedStyle(() => ({ opacity: 1 - Math.max(0, (leave.value - 0.5) * 2) }))
+  const page = useAnimatedStyle(() => ({ opacity: 1 - leave.value }))
   const brand = useAnimatedStyle(() => ({ opacity: reduced ? 1 : Math.min(1, Math.max(0, (clock.value - BRAND_AT) / APPEAR)) }))
   const claim = useAnimatedStyle(() => ({ opacity: reduced ? 1 : Math.min(1, Math.max(0, (clock.value - CLAIM_AT) / APPEAR)) }))
 
   if (gone) return null
-  // The panel, inset from the screen's edge with rounded corners, as the web's is from the window's.
-  const width = window.width - 24
-  const height = window.height - 24
+  const { width, height } = window
   // The rings' point on the right edge, a little below the middle (the web's 560 of 1000), and
   // their sizes in the web's units, scaled to the panel's height.
   const unit = height / 1000
@@ -91,7 +88,6 @@ export function LaunchScreen({ ready, onShown }: { ready: boolean; onShown: () =
 
   return (
     <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: dark ? '#161616' : '#ffffff' }, page]} onLayout={onShown}>
-      <StatusBar style="light" />
       <Pressable style={StyleSheet.absoluteFill} onPress={() => setPlayed(true)} accessibilityLabel={t('app.name')}>
         <Animated.View style={[styles.panel, { width, height, backgroundColor: dark ? '#1f1f1f' : '#0d0d0d' }, panel]}>
           <Svg width={width} height={height} style={StyleSheet.absoluteFill}>
@@ -107,11 +103,11 @@ export function LaunchScreen({ ready, onShown }: { ready: boolean; onShown: () =
             </Defs>
             <Rect x="0" y={height * 0.45} width={width} height={height * 0.55} fill="url(#launch-fade)" />
           </Svg>
-          <Animated.View style={[styles.brand, { top: Math.max(28, insets.top + 16) }, brand]}>
+          <Animated.View style={[styles.brand, { top: Math.max(28, insets.top + 20) }, brand]}>
             <LogoMark size={22} color="#ffffff" />
             <Text style={styles.brandName}>{t('app.name')}</Text>
           </Animated.View>
-          <Animated.View style={[styles.claim, { bottom: Math.max(40, insets.bottom + 28) }, claim]}>
+          <Animated.View style={[styles.claim, { bottom: Math.max(40, insets.bottom + 40) }, claim]}>
             <Text style={styles.claimLine}>{t('auth.panel.claim')}</Text>
             <Text style={styles.tagline}>{t('app.tagline')}</Text>
           </Animated.View>
@@ -148,7 +144,7 @@ function Ring({
 }
 
 const styles = StyleSheet.create({
-  panel: { position: 'absolute', top: 12, left: 12, borderRadius: 34, overflow: 'hidden' },
+  panel: { position: 'absolute', top: 0, left: 0, overflow: 'hidden' },
   brand: { position: 'absolute', left: 28, flexDirection: 'row', alignItems: 'center', gap: 9 },
   brandName: { color: '#ffffff', fontSize: 16, fontWeight: '600' },
   claim: { position: 'absolute', left: 28, right: 28 },

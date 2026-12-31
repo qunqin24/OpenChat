@@ -5,6 +5,8 @@ import { adminKeys } from '@/features/admin/use-admin'
 import { API_BASE_URL, api, unwrap } from '@/lib/api'
 import { queryKeys } from '@openchat/chat-core/query-keys'
 
+export { skillTemplate } from '@openchat/chat-core/skills'
+
 /**
  * Skills (docs/design/skills-plan.md): a person's own under /me/skills, shown
  * in the settings dialog, the site's under /admin/skills, and a plugin's
@@ -195,11 +197,6 @@ export function useImportSkills(scope: OwnSkillScope) {
     },
     onSuccess: refresh,
   })
-}
-
-/** What a new skill starts as in the editor: the frontmatter it needs, and a body to replace. */
-export function skillTemplate(name: string, description: string, body: string): SkillFile[] {
-  return [{ path: 'SKILL.md', content: `---\nname: ${name}\ndescription: ${description}\n---\n\n${body}\n` }]
 }
 
 /** Switches a built-in skill on or off (admin). */

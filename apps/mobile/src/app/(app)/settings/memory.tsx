@@ -2,12 +2,12 @@ import type { Memory, MemoryEvent } from '@openchat/api-client'
 import { Brain, ChevronDown, ChevronRight, Plus, Search, Trash2, X } from 'lucide-react-native'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ActivityIndicator, Alert, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, Alert, Modal, Pressable, StyleSheet, Text, View } from 'react-native'
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { Button } from '@/components/Button'
-import { HeaderIcon } from '@/components/HeaderPill'
+import { HeaderIcon } from '@/components/Header'
 import { EmptyState, Group, Help, Row, SettingsPage } from '@/components/settings/parts'
 import {
   useClearMemories,
@@ -23,6 +23,7 @@ import {
 } from '@/hooks/memory'
 import { lowerKeyboardOr } from '@/lib/back'
 import { toast } from '@/lib/toast'
+import { TextInput } from '@/components/TextInput'
 import { useColors } from '@/theme'
 
 /** How many of the model's latest changes are listed. */
@@ -284,15 +285,15 @@ function MemoryEditor({ initial, mode, max, onClose, save }: { initial: string; 
 
 const styles = StyleSheet.create({
   spinner: { marginTop: 32 },
-  search: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 42, borderRadius: 21, paddingHorizontal: 14 },
+  search: { flexDirection: 'row', alignItems: 'center', gap: 8, height: 46, borderRadius: 23, paddingHorizontal: 16 },
   searchInput: { flex: 1, fontSize: 15, paddingVertical: 0 },
-  memory: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 12 },
+  memory: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingVertical: 12 },
   memoryMain: { flex: 1, gap: 3 },
   memoryText: { fontSize: 15, lineHeight: 21 },
   memoryMeta: { fontSize: 12 },
-  recentHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 14 },
+  recentHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 20, paddingVertical: 14 },
   recentTitle: { flex: 1, fontSize: 15 },
-  recent: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingVertical: 10 },
+  recent: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 20, paddingVertical: 10 },
   undone: { opacity: 0.5 },
   badge: { fontSize: 11, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, overflow: 'hidden' },
   recentText: { flex: 1, fontSize: 14, lineHeight: 20 },

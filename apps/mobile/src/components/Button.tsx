@@ -11,9 +11,11 @@ interface Props {
   busy?: boolean
   disabled?: boolean
   icon?: ReactNode
+  /** The height of a line's controls, for one among other things rather than a form's own. */
+  compact?: boolean
 }
 
-export function Button({ label, onPress, kind = 'primary', busy, disabled, icon }: Props) {
+export function Button({ label, onPress, kind = 'primary', busy, disabled, icon, compact }: Props) {
   const colors = useColors()
   const primary = kind === 'primary'
   const ink = primary ? colors.accentFg : colors.text
@@ -25,8 +27,9 @@ export function Button({ label, onPress, kind = 'primary', busy, disabled, icon 
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
+        compact && styles.compact,
         { backgroundColor: primary ? colors.accent : colors.field },
-        (disabled || busy) && styles.dimmed,
+        (disabled || busy) && (compact ? styles.faint : styles.dimmed),
         pressed && styles.pressed,
       ]}
     >
@@ -40,8 +43,12 @@ export function Button({ label, onPress, kind = 'primary', busy, disabled, icon 
 
 const styles = StyleSheet.create({
   button: { height: 48, borderRadius: 999, justifyContent: 'center', paddingHorizontal: 16 },
+  // As tall as a line's controls, and taller for a label that wraps.
+  compact: { height: 'auto', minHeight: 40, paddingVertical: 8 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  label: { fontSize: 15, lineHeight: 20, fontWeight: '500' },
+  label: { flexShrink: 1, fontSize: 15, lineHeight: 20, fontWeight: '500' },
   dimmed: { opacity: 0.7 },
+  // Among other controls, as the web's: a dimmed one would look much the same.
+  faint: { opacity: 0.4 },
   pressed: { transform: [{ scale: 0.985 }] },
 })

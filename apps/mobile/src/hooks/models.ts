@@ -56,7 +56,7 @@ export function useChatFeatures() {
 }
 
 /**
- * Remembers a conversation's model, reasoning effort and web access. Applied to
+ * Remembers a conversation's model, reasoning effort, web access and browser. Applied to
  * the cached conversation at once: the picker shows the choice before the
  * server has confirmed it.
  */
@@ -66,7 +66,7 @@ export function useUpdateConversationSettings() {
     mutationFn: async ({
       conversationId,
       ...body
-    }: { conversationId: string } & Pick<UpdateConversationRequest, 'model' | 'reasoningEffort' | 'webSearch'>) =>
+    }: { conversationId: string } & Pick<UpdateConversationRequest, 'model' | 'reasoningEffort' | 'webSearch' | 'browser'>) =>
       unwrap(await api.PATCH('/conversations/{conversationId}', { params: { path: { conversationId } }, body })),
     onMutate: ({ conversationId, ...change }) => {
       const key = queryKeys.conversations.detail(conversationId)

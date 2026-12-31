@@ -1,31 +1,26 @@
 import type { Attachment, ConversationReference, RemovedAttachment } from '@openchat/api-client'
-import { useQuery } from '@tanstack/react-query'
-import { downloadAsync } from 'expo-file-system/legacy'
 import { router } from 'expo-router'
-import * as Sharing from 'expo-sharing'
 import { FileText, FileX, MessagesSquare } from 'lucide-react-native'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native'
 
-import { formatSize, opensInPanel, TEXT_TYPE } from '@openchat/chat-core/attachments'
+import { formatSize } from '@openchat/chat-core/attachments'
+import { fileKind } from '@openchat/chat-core/file-look'
 import { displayTitle } from '@openchat/chat-core/titles'
 
-import { Button } from '@/components/Button'
-import { Sheet } from '@/components/Sheet'
-import { api, unwrap } from '@/lib/api'
-import { toast } from '@/lib/toast'
-import { cachePath, onServer } from '@/lib/upload'
+import { onServer } from '@/lib/upload'
 import { useColors } from '@/theme'
+import { FileScreen } from './FileScreen'
 import { useViewer } from './genui/pictures'
 
 /**
  * What a message carried, under its bubble (the web's MessageAttachments):
- * pictures as thumbnails that open full screen; other files as chips - a
- * document's words open in a sheet, anything else is fetched and handed to the
- * system's "open with"; files deleted since as a muted chip; and the
- * conversations it refers to, each a way to that conversation. Links are
- * signed and expire, so a picture that no longer loads becomes its chip.
+ * pictures as thumbnails that open full screen, the message's together; other
+ * files as chips that open the file page (FileScreen); files deleted since as
+ * a muted chip; and the conversations it refers to, each a way to that
+ * conversation. Links are signed and expire, so a picture that no longer loads
+ * becomes its chip.
  */
 export function MessageAttachments({
   items,
@@ -38,18 +33,30 @@ export function MessageAttachments({
 }) {
   const { t } = useTranslation()
   const colors = useColors()
-  const { viewer, show } = useViewer()
+  const { viewer, showAll } = useViewer()
   const [opening, setOpening] = useState<Attachment | null>(null)
   const [broken, setBroken] = useState<string[]>([])
   if (items.length === 0 && removed.length === 0 && references.length === 0) return null
+  const drawn = (item: Attachment) => item.contentType.startsWith('image/') && Boolean(item.url) && !broken.includes(item.id)
+  const pictures = items.filter(drawn)
 
   return (
     <View style={styles.files}>
-      {items.map((item) =>
-        item.contentType.startsWith('image/') && item.url && !broken.includes(item.id) ? (
+      {/* Pictures first: a chip beside one would stand as tall. */}
+      {[...pictures, ...items.filter((item) => !drawn(item))].map((item) =>
+        drawn(item) ? (
           <Pressable
             key={item.id}
-            onPress={() => show({ uri: source(item.url), found: null }, item.filename)}
+            onPress={() =>
+              showAll(
+                pictures.map((each) => {
+                  const uri = source(each.url)
+                  // A file of the person's is shared as it was made; one still on its way has no id to fetch by.
+                  return { uri, title: each.filename, fileId: /^(file|content):/i.test(uri) ? undefined : each.id }
+                }),
+                pictures.indexOf(item),
+              )
+            }
             accessibilityLabel={t('chat.file.open', { name: item.filename })}
             style={[styles.picture, { backgroundColor: colors.bubble }]}
           >
@@ -58,7 +65,7 @@ export function MessageAttachments({
         ) : (
           <Pressable
             key={item.id}
-            onPress={() => (opensInPanel(item.contentType) ? setOpening(item) : void openElsewhere(item, t('chat.file.load-failed')))}
+            onPress={() => setOpening(item)}
             accessibilityLabel={t('chat.file.open', { name: item.filename })}
             style={[styles.chip, { backgroundColor: colors.card, borderColor: colors.line }]}
           >
@@ -67,7 +74,9 @@ export function MessageAttachments({
               <Text style={[styles.name, { color: colors.text }]} numberOfLines={1}>
                 {item.filename}
               </Text>
-              <Text style={[styles.meta, { color: colors.text3 }]}>{formatSize(item.size)}</Text>
+              <Text style={[styles.meta, { color: colors.text3 }]} numberOfLines={1}>
+                {t(`chat.file.kind.${fileKind(item.filename, item.contentType)}`)} · {formatSize(item.size)}
+              </Text>
             </View>
           </Pressable>
         ),
@@ -99,7 +108,7 @@ export function MessageAttachments({
           </View>
         </Pressable>
       ))}
-      {opening ? <FileSheet item={opening} onClose={() => setOpening(null)} /> : null}
+      {opening ? <FileScreen file={opening} onClose={() => setOpening(null)} /> : null}
       {viewer}
     </View>
   )
@@ -108,66 +117,12 @@ export function MessageAttachments({
 /** A file's address: on the device while its message is on its way, else the server's signed link. */
 const source = (url: string) => (/^(file|content):/i.test(url) ? url : onServer(url))
 
-/** Fetches the file and hands it to the system, which offers the apps that open it. */
-async function openElsewhere(item: Attachment, failed: string) {
-  try {
-    const link = unwrap(await api.GET('/files/{fileId}/download', { params: { path: { fileId: item.id } } }))
-    const target = cachePath(item.id, item.filename)
-    const { uri, status } = await downloadAsync(onServer(link.url), target)
-    if (status < 200 || status >= 300) throw new Error(`file ${status}`)
-    await Sharing.shareAsync(uri, { mimeType: item.contentType, dialogTitle: item.filename })
-  } catch {
-    toast.error(failed)
-  }
-}
-
-/** A document's words, as the server reads them, with a way to open the file itself. */
-function FileSheet({ item, onClose }: { item: Attachment; onClose: () => void }) {
-  const { t } = useTranslation()
-  const colors = useColors()
-  const text = useQuery({
-    queryKey: ['file-text', item.id],
-    queryFn: async ({ signal }): Promise<string> => {
-      // A text file is its own words; a Word, Excel or PDF file's words are read by the server.
-      if (item.contentType !== TEXT_TYPE) {
-        return unwrap(await api.GET('/files/{fileId}/text', { params: { path: { fileId: item.id } }, parseAs: 'text', signal })) as string
-      }
-      const link = unwrap(await api.GET('/files/{fileId}/download', { params: { path: { fileId: item.id } }, signal }))
-      const response = await fetch(onServer(link.url), { signal })
-      if (!response.ok) throw new Error(`file ${response.status}`)
-      return response.text()
-    },
-    staleTime: Infinity,
-  })
-  return (
-    <Sheet open onClose={onClose} title={item.filename}>
-      <View style={styles.sheet}>
-        {text.isPending ? (
-          <ActivityIndicator color={colors.text3} />
-        ) : text.isError ? (
-          <Text style={[styles.meta, { color: colors.errInk }]}>{t('chat.file.load-failed')}</Text>
-        ) : (
-          <ScrollView style={[styles.text, { backgroundColor: colors.code }]} nestedScrollEnabled>
-            <Text style={[styles.words, { color: colors.text }]} selectable>
-              {text.data}
-            </Text>
-          </ScrollView>
-        )}
-        <Button kind="secondary" label={t('chat.file.download')} onPress={() => void openElsewhere(item, t('chat.file.load-failed'))} />
-      </View>
-    </Sheet>
-  )
-}
-
 const styles = StyleSheet.create({
-  files: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6, maxWidth: '85%' },
+  files: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'flex-end', gap: 6, maxWidth: '85%' },
   picture: { width: 120, height: 120, borderRadius: 14, overflow: 'hidden' },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 8, maxWidth: 240, minWidth: 160, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth },
   removed: { opacity: 0.7 },
   chipBody: { flexShrink: 1, gap: 1 },
   name: { fontSize: 13 },
   meta: { fontSize: 11 },
-  sheet: { gap: 12, paddingHorizontal: 8, paddingBottom: 8 },
-  text: { maxHeight: 380, borderRadius: 12 },
-  words: { fontFamily: 'monospace', fontSize: 13, lineHeight: 20, padding: 12 },
 })

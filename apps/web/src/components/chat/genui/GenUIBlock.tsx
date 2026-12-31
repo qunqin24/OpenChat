@@ -11,6 +11,8 @@ import { cn } from '@/lib/utils'
 import { markdownComponents, markdownLinkSafety, prepareMarkdown, useMarkdownPlugins } from '../markdown-components'
 import { Chart, type ChartSeries } from './Chart'
 import { ChoicesBlock } from './choices'
+import { ButtonControl, NumberControl, ProgressBar, SelectControl, SliderControl, SwitchControl, TextControl } from './controls'
+import { Drawing } from './Drawing'
 import { CARD_ICONS } from './icons'
 import { useImageViewer } from '@/stores/image-viewer-store'
 import { credit, usePicture, type ShownPicture } from './found-image'
@@ -23,21 +25,32 @@ interface GenUIBlockProps {
 }
 
 /**
- * One `openchat-ui` block, drawn with the chat's own components.
+ * One `openchat-ui` block - the language answers used before they were written
+ * in JSX - drawn with the chat's own components.
  *
  * Parsed and resolved again on every change, which is cheap at the size of a
  * block; keys come from declaration paths, so components that already exist
  * keep their DOM as the block grows.
  */
 export function GenUIBlock({ source, complete }: GenUIBlockProps) {
-  const { t } = useTranslation()
   const resolved = useMemo(() => resolveBlock(parseBlock(source, complete), complete), [source, complete])
 
   if (import.meta.env.DEV && complete && resolved.issues.length > 0) {
     console.debug('[genui]', resolved.issues)
   }
 
-  if (!resolved.root) {
+  const nodes = useMemo(() => (resolved.root ? [resolved.root] : null), [resolved])
+  return <InterfaceNodes nodes={nodes} source={source} complete={complete} />
+}
+
+/**
+ * An element of an answer, as the checked components it comes to. `nodes` is
+ * null when it cannot be drawn: not yet, or because it failed. None at all is
+ * an element that has nothing to show for now.
+ */
+export function InterfaceNodes({ nodes, source, complete }: { nodes: UINode[] | null; source: string; complete: boolean }) {
+  const { t } = useTranslation()
+  if (!nodes || (nodes.length === 0 && !complete)) {
     if (!complete) return <div className="n-ui-pending" data-motion="essential" aria-label={t('chat.genui.loading')} />
     // Nothing drawable: show what the model wrote, folded away, rather than
     // losing it.
@@ -48,9 +61,10 @@ export function GenUIBlock({ source, complete }: GenUIBlockProps) {
       </details>
     )
   }
+  if (nodes.length === 0) return null
   return (
     <BlockComplete value={complete}>
-      <div className="n-ui">{render(resolved.root)}</div>
+      <div className="n-ui">{nodes.map(render)}</div>
     </BlockComplete>
   )
 }
@@ -81,6 +95,14 @@ function Markdown({ text }: { text: string }) {
 
 type Props = Record<string, unknown>
 const str = (value: unknown) => (typeof value === 'string' ? value : '')
+
+const FLEX: Record<string, string> = { start: 'flex-start', center: 'center', end: 'flex-end', between: 'space-between', stretch: 'stretch' }
+
+/** A Box's width: a share of the row, or pixels; anything else is no width. */
+function boxWidth(value: unknown): string | undefined {
+  const match = /^(\d{1,4}(?:\.\d+)?)(%|px)?$/.exec(str(value).trim())
+  return match ? `${match[1]}${match[2] ?? 'px'}` : undefined
+}
 
 const CALLOUT_ICONS = { info: Info, success: CircleCheck, warning: TriangleAlert, danger: CircleAlert }
 const TREND_ICONS = { up: ArrowUpRight, down: ArrowDownRight, flat: ArrowRight }
@@ -126,7 +148,31 @@ const renderers: Record<string, (props: Props) => ReactNode> = {
     const Tag = level === 1 ? 'h3' : level === 2 ? 'h4' : 'h5'
     return <Tag className={cn('n-ui-heading', `is-l${level}`)}>{str(p.text)}</Tag>
   },
-  Text: (p) => <Markdown text={str(p.text)} />,
+  Box: (p) => (
+    <div
+      className={cn('n-ui-box', `is-${str(p.direction)}`, `gap-${str(p.gap)}`, `pad-${str(p.padding)}`, `on-${str(p.surface)}`, p.wrap === true && 'is-wrapping')}
+      style={{ alignItems: FLEX[str(p.align)], justifyContent: FLEX[str(p.justify)], width: boxWidth(p.width), flexGrow: p.grow === true ? 1 : undefined }}
+    >
+      {children(p.children)}
+    </div>
+  ),
+  Text: (p) => (
+    <div className={cn('n-ui-words', `is-${str(p.size) || 'md'}`, `is-${str(p.weight) || 'regular'}`, `tone-${str(p.tone) || 'default'}`, `at-${str(p.align) || 'start'}`)}>
+      <Markdown text={str(p.text)} />
+    </div>
+  ),
+  Icon: (p) => {
+    const Icon = CARD_ICONS[str(p.name)]
+    return Icon ? <Icon className={cn('n-ui-icon', `is-${str(p.size)}`, `tone-${str(p.tone)}`)} aria-hidden="true" /> : null
+  },
+  Button: (p) => <ButtonControl {...p} />,
+  Slider: (p) => <SliderControl {...p} />,
+  NumberInput: (p) => <NumberControl {...p} />,
+  TextInput: (p) => <TextControl {...p} />,
+  Select: (p) => <SelectControl {...p} />,
+  Switch: (p) => <SwitchControl {...p} />,
+  Progress: (p) => <ProgressBar {...p} />,
+  svg: (p) => <Drawing viewBox={str(p.viewBox)} label={str(p.label)} caption={str(p.caption)} nodes={(p.children as UINode[] | undefined) ?? []} />,
   Callout: (p) => {
     const tone = (str(p.tone) || 'info') as keyof typeof CALLOUT_ICONS
     const Icon = CALLOUT_ICONS[tone] ?? Info

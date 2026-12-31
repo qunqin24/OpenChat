@@ -1,5 +1,5 @@
 /**
- * Generative UI: the components an `openchat-ui` block draws with. Built on the
+ * Generative UI: the components an answer's interface is drawn with. Built on the
  * chat surface's `--n-*` tokens, so a block follows the theme like the prose
  * around it and reads as part of the answer, not an embedded page.
  */
@@ -177,6 +177,10 @@
 @media (max-width: 640px) {
   .chat-ui .n-ui-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+  /* Figures are short: two abreast, as the app has them, not a tall list. */
+  .chat-ui .n-ui-grid:has(> .n-ui-stat):not(:has(> :not(.n-ui-stat))) {
+    grid-template-columns: repeat(min(var(--n-ui-cols, 2), 2), minmax(0, 1fr));
   }
 }
 
@@ -996,6 +1000,375 @@
 .chat-ui .n-ui-choices-send svg {
   width: 17px;
   height: 17px;
+}
+
+/* ---- layouts of the answer's own --------------------------------------------- */
+
+.chat-ui .n-ui-box {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+}
+.chat-ui .n-ui-box.is-row {
+  flex-direction: row;
+}
+.chat-ui .n-ui-box.is-wrapping {
+  flex-wrap: wrap;
+}
+.chat-ui .n-ui-box > * {
+  min-width: 0;
+}
+/* What has no width of its own takes the room a row leaves. */
+.chat-ui .n-ui-box.is-row > :is(.n-ui-field, .n-ui-meter, .n-ui-drawing, .n-ui-chart, .n-ui-card, .n-ui-stat, .n-ui-image) {
+  flex: 1 1 0;
+}
+.chat-ui .n-ui-box.gap-xs { gap: 4px; }
+.chat-ui .n-ui-box.gap-sm { gap: 8px; }
+.chat-ui .n-ui-box.gap-md { gap: 12px; }
+.chat-ui .n-ui-box.gap-lg { gap: 20px; }
+.chat-ui .n-ui-box.pad-sm { padding: 10px 12px; }
+.chat-ui .n-ui-box.pad-md { padding: 16px 18px; }
+.chat-ui .n-ui-box.pad-lg { padding: 24px; }
+.chat-ui .n-ui-box:is(.on-muted, .on-card, .on-outline) {
+  border-radius: calc(14px * var(--n-squircle, 1));
+  corner-shape: squircle;
+}
+.chat-ui .n-ui-box.on-muted { background: var(--n-ui-tint); }
+.chat-ui .n-ui-box.on-card { background: var(--n-card); box-shadow: var(--n-shadow-card); }
+.chat-ui .n-ui-box.on-outline { box-shadow: inset 0 0 0 1px var(--n-table-rule); }
+/* A surface with no padding asked for still keeps its text off its edge. */
+.chat-ui .n-ui-box.pad-none:is(.on-muted, .on-card, .on-outline) { padding: 12px 14px; }
+
+/* Controls and words keep their own size in a row, as Badges do. */
+.chat-ui .n-ui-row > :is(.n-ui-button, .n-ui-icon) {
+  flex: 0 0 auto;
+}
+.chat-ui :is(.n-ui-stack, .n-ui-box.is-column) > .n-ui-button {
+  align-self: flex-start;
+}
+
+.chat-ui .n-ui-words.at-center { text-align: center; }
+.chat-ui .n-ui-words.at-end { text-align: end; }
+.chat-ui .n-ui-words:is(.is-sm, .is-lg, .is-xl, .is-2xl) .n-prose > * {
+  font-size: inherit;
+  line-height: inherit;
+}
+.chat-ui .n-ui-words.is-sm { font-size: 13px; line-height: 1.5; }
+.chat-ui .n-ui-words.is-lg { font-size: 18px; line-height: 1.4; }
+.chat-ui .n-ui-words.is-xl { font-size: 24px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.chat-ui .n-ui-words.is-2xl { font-size: 32px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.chat-ui .n-ui-words.is-medium .n-prose > * { font-weight: 500; }
+.chat-ui .n-ui-words.is-bold .n-prose > * { font-weight: 600; }
+.chat-ui .n-ui-words:not(.tone-default) .n-prose > * { color: inherit; }
+
+.chat-ui .n-ui {
+  --n-draw-text: var(--n-chat-heading);
+  --n-draw-muted: var(--n-text-2);
+  --n-draw-line: color-mix(in oklab, var(--n-text) 22%, transparent);
+  --n-draw-surface: var(--n-hover-strong);
+  --n-draw-background: var(--n-bg);
+  --n-draw-info: #2563eb;
+  --n-draw-success: #18794e;
+  --n-draw-warning: #b45309;
+  --n-draw-danger: #c81e1e;
+}
+.dark .chat-ui .n-ui {
+  --n-draw-info: #60a5fa;
+  --n-draw-success: #4ade80;
+  --n-draw-warning: #fbbf24;
+  --n-draw-danger: #f87171;
+}
+.chat-ui .n-ui .tone-muted { color: var(--n-draw-muted); }
+.chat-ui .n-ui .tone-info { color: var(--n-draw-info); }
+.chat-ui .n-ui .tone-success { color: var(--n-draw-success); }
+.chat-ui .n-ui .tone-warning { color: var(--n-draw-warning); }
+.chat-ui .n-ui .tone-danger { color: var(--n-draw-danger); }
+
+.chat-ui .n-ui-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.75;
+}
+.chat-ui .n-ui-icon.is-sm { width: 14px; height: 14px; }
+.chat-ui .n-ui-icon.is-lg { width: 26px; height: 26px; }
+
+/* ---- controls (genui/controls.tsx) --------------------------------------------- */
+
+.chat-ui .n-ui-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  max-width: 100%;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--n-hover-strong);
+  color: var(--n-text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+.chat-ui .n-ui-button svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+.chat-ui .n-ui-button:not(:disabled):hover {
+  background: color-mix(in oklab, var(--n-hover-strong), var(--n-text) 8%);
+}
+.chat-ui .n-ui-button.is-primary {
+  background: var(--n-accent);
+  color: var(--n-accent-fg);
+}
+.chat-ui .n-ui-button.is-primary:not(:disabled):hover {
+  background: var(--n-accent-hover);
+}
+.chat-ui .n-ui-button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.chat-ui .n-ui-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.chat-ui .n-ui-field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0;
+  color: var(--n-text-2);
+  font-size: 13px;
+  line-height: 20px;
+}
+.chat-ui fieldset.n-ui-field > .n-ui-field-head {
+  margin-bottom: 6px;
+}
+.chat-ui .n-ui-field-head output {
+  flex: none;
+  color: var(--n-chat-heading);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-ui .n-ui-slider {
+  appearance: none;
+  width: 100%;
+  height: 24px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  /* Sideways is the slider's, up and down the page's. */
+  touch-action: pan-y;
+}
+.chat-ui .n-ui-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(to right, var(--n-accent) var(--n-ui-at), var(--n-hover-strong) var(--n-ui-at));
+}
+.chat-ui .n-ui-slider::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--n-hover-strong);
+}
+.chat-ui .n-ui-slider::-moz-range-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--n-accent);
+}
+.chat-ui .n-ui-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -7px;
+  border: 0;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 10%), 0 1px 4px rgb(0 0 0 / 25%);
+}
+.chat-ui .n-ui-slider::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 10%), 0 1px 4px rgb(0 0 0 / 25%);
+}
+.chat-ui .n-ui-slider:focus-visible {
+  border-radius: 999px;
+  outline: 2px solid var(--n-chat-heading);
+  outline-offset: 2px;
+}
+
+.chat-ui :is(.n-ui-input, .n-ui-number) {
+  width: 100%;
+  min-height: 38px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--n-ui-tint);
+  box-shadow: inset 0 0 0 1px var(--n-table-rule);
+  color: var(--n-text);
+  font: inherit;
+  font-size: 15px;
+}
+.chat-ui .n-ui-input {
+  padding: 8px 12px;
+}
+.chat-ui textarea.n-ui-input {
+  resize: vertical;
+}
+.chat-ui .n-ui-input::placeholder {
+  color: var(--n-text-3);
+}
+.chat-ui :is(.n-ui-input:focus-visible, .n-ui-number:focus-within) {
+  outline: 0;
+  box-shadow: inset 0 0 0 1.5px var(--n-chat-heading);
+}
+.chat-ui .n-ui-number {
+  display: flex;
+  align-items: center;
+  max-width: 220px;
+  padding: 0 4px;
+}
+.chat-ui .n-ui-number input {
+  flex: 1;
+  min-width: 0;
+  width: 0;
+  padding: 6px 4px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.chat-ui .n-ui-number-unit {
+  flex: none;
+  padding-right: 6px;
+  color: var(--n-text-2);
+  font-size: 13px;
+}
+.chat-ui .n-ui-number button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--n-text-2);
+  cursor: pointer;
+}
+.chat-ui .n-ui-number button:not(:disabled):hover {
+  background: var(--n-hover-strong);
+  color: var(--n-text);
+}
+.chat-ui .n-ui-number button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.chat-ui .n-ui-number button svg {
+  width: 15px;
+  height: 15px;
+}
+
+.chat-ui .n-ui-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chat-ui .n-ui-option {
+  position: relative;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--n-ui-tint);
+  box-shadow: inset 0 0 0 1px var(--n-table-rule);
+  font-size: 14px;
+  line-height: 20px;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.chat-ui .n-ui-option:hover {
+  background: var(--n-hover-strong);
+}
+.chat-ui .n-ui-option.is-selected {
+  background: var(--n-accent);
+  box-shadow: none;
+  color: var(--n-accent-fg);
+}
+/* The native radio does the work, out of sight. */
+.chat-ui .n-ui-option input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.chat-ui .n-ui-option:has(input:focus-visible) {
+  outline: 2px solid var(--n-chat-heading);
+  outline-offset: 2px;
+}
+
+.chat-ui .n-ui-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 28px;
+}
+.chat-ui .n-ui-switch label {
+  cursor: pointer;
+}
+
+.chat-ui .n-ui-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chat-ui .n-ui-meter .n-ui-progress-track {
+  flex: none;
+}
+.chat-ui .n-ui-meter.is-info .n-ui-progress-fill { background: var(--n-draw-info); }
+.chat-ui .n-ui-meter.is-success .n-ui-progress-fill { background: var(--n-draw-success); }
+.chat-ui .n-ui-meter.is-warning .n-ui-progress-fill { background: var(--n-draw-warning); }
+.chat-ui .n-ui-meter.is-danger .n-ui-progress-fill { background: var(--n-draw-danger); }
+
+/* ---- drawings (genui/Drawing.tsx) ------------------------------------------------ */
+
+.chat-ui .n-ui-drawing {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.chat-ui .n-ui-drawing svg {
+  display: block;
+  width: 100%;
+  max-height: 560px;
+  fill: var(--n-draw-text);
+  font-family: inherit;
+}
+.chat-ui .n-ui-drawing figcaption {
+  color: var(--n-text-2);
+  font-size: 13px;
+  text-align: center;
 }
 
 /* ---- maths ------------------------------------------------------------------ */

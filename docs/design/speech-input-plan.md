@@ -94,4 +94,4 @@ OpenAI 形状（`providers/openai/transcriptions.go`）：multipart `file`（文
 - 语音对话、朗读回答（TTS）。
 - 浏览器自带识别（Web Speech API）：质量和隐私因浏览器而异，且不经我们的渠道和账本。
 - 每人每天的分钟数上限：先靠模型的容量上限管花费，确有需要再加。
-- App：系统输入法自带听写；App 里的麦克风以后单做。
+- App：输入框里有同样的麦克风，见[移动端](../mobile.md)。

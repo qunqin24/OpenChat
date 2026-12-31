@@ -7,17 +7,18 @@ import { useTranslation } from 'react-i18next'
 import { api, unwrap } from '@/lib/api'
 import { queryKeys } from '@openchat/chat-core/query-keys'
 import {
+  describeParts,
   messagesOf,
+  prettyJson,
   responseOf,
   systemOf,
   textOf,
-  argumentsOf,
   toolsOf,
   traceFigures,
   traceRows,
   traceSpans,
   type TraceRow,
-} from '@/lib/trace'
+} from '@openchat/chat-core/trace'
 import { cn } from '@/lib/utils'
 
 /**
@@ -274,37 +275,6 @@ function Section({ title, children }: { title: string; children: React.ReactNode
       {children}
     </section>
   )
-}
-
-/** A message's parts as text: what each is, then what it says. */
-function describeParts(parts: { type: string; text?: string; name?: string; content?: string; error?: string; filename?: string; rawArguments?: string; arguments?: unknown }[]): string {
-  return parts
-    .map((part) => {
-      switch (part.type) {
-        case 'text':
-          return part.text ?? ''
-        case 'reasoning':
-          return `〔reasoning〕\n${part.text ?? ''}`
-        case 'tool_call':
-          return `〔tool_call ${part.name ?? ''}〕 ${argumentsOf(part)}`
-        case 'tool_result':
-          return `〔tool_result ${part.name ?? ''}〕\n${part.error || part.content || ''}`
-        case 'attachment':
-          return `〔file ${part.filename ?? ''}〕`
-        default:
-          return `〔${part.type}〕`
-      }
-    })
-    .join('\n\n')
-}
-
-/** A tool call's arguments laid out, when they are JSON. */
-function prettyJson(text: string): string {
-  try {
-    return JSON.stringify(JSON.parse(text), null, 2)
-  } catch {
-    return text
-  }
 }
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()

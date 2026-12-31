@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { ASK_USER } from './ask-user'
 import { assistant, id, liveRun, run, summary, text, toolCallRow, toolResultRow, user } from './testing'
-import { askedQuestions, buildTurns, isRefusedTurn, pendingQuestion, refusedTail, sentAfterReplies, sentTurns, turnText, type AssistantTurn } from './transcript'
+import { askedQuestions, buildTurns, failedAttempt, isRefusedTurn, pendingQuestion, refusedTail, sentAfterReplies, sentTurns, turnText, type AssistantTurn } from './transcript'
 
 const assistantTurns = (turns: ReturnType<typeof buildTurns>) =>
   turns.filter((t): t is AssistantTurn => t.kind === 'assistant')
@@ -379,5 +379,34 @@ describe('refusedTail', () => {
     const rows = [user('q'), assistant('a', id('r1')), bad]
     expect(refusedTail(buildTurns(rows, null, { from: bad.id }))).toBeNull()
     expect(refusedTail(buildTurns(rows, liveRun(run('r2'), [user('q2')])))).toBeNull()
+  })
+})
+
+describe('failedAttempt', () => {
+  const failed = (name: string, over = {}) => assistant(name, id('r1'), { stopReason: 'error', errorCode: 'model_error', ...over })
+  const reply = (...args: Parameters<typeof buildTurns>) => assistantTurns(buildTurns(...args))[0]!
+
+  it('gives way to the attempt that succeeded', () => {
+    const turn = reply([user('q'), failed('half an ans'), assistant('the whole answer', id('r1'))], null)
+    expect(failedAttempt(turn, 0)).toEqual({ retried: true, replaced: true })
+    expect(failedAttempt(turn, 1)).toEqual({ retried: false, replaced: false })
+    expect(turnText(turn)).toBe('the whole answer')
+  })
+  it('is told when nothing followed', () => {
+    expect(failedAttempt(reply([user('q'), failed('half')], null), 0)).toEqual({ retried: false, replaced: false })
+  })
+  it('keeps what it wrote when the last attempt wrote nothing, which tells the failure', () => {
+    const turn = reply([user('q'), failed('half'), failed('last', { parts: [] })], null)
+    expect(failedAttempt(turn, 0)).toEqual({ retried: true, replaced: false })
+    expect(failedAttempt(turn, 1)).toEqual({ retried: false, replaced: false })
+    expect(turnText(turn)).toBe('half')
+  })
+  it('stays on the page while the retry waits, until that writes', () => {
+    const rows = [failed('half')]
+    expect(failedAttempt(reply([user('q')], liveRun(run('r1'), rows)), 0)).toEqual({ retried: true, replaced: false })
+    expect(failedAttempt(reply([user('q')], liveRun(run('r1'), rows, { partial: [text('the')] })), 0)).toEqual({ retried: true, replaced: true })
+  })
+  it('is not excused by another run', () => {
+    expect(failedAttempt(reply([user('q'), failed('half'), assistant('later', id('r2'))], null), 0).retried).toBe(false)
   })
 })

@@ -18,7 +18,7 @@ func TestCatalogueLoadsAndIsWellFormed(t *testing.T) {
 		names[c.Name] = true
 	}
 	for _, c := range catalog.Components {
-		optional := false
+		optional, content := false, false
 		for _, p := range c.Params {
 			if _, known := typeNames[p.Type]; !known && p.Type != "enum" {
 				t.Errorf("%s.%s has unknown type %q", c.Name, p.Name, p.Type)
@@ -31,14 +31,23 @@ func TestCatalogueLoadsAndIsWellFormed(t *testing.T) {
 					t.Errorf("%s.%s accepts unknown component %q", c.Name, p.Name, of)
 				}
 			}
-			// Positional arguments fill parameters in order, so a required
-			// parameter after an optional one could never be given by position.
+			// The older blocks gave arguments by position, so a required
+			// parameter after an optional one could never be given.
 			if !p.Required {
 				optional = true
 			} else if optional {
 				t.Errorf("%s.%s is required but follows an optional parameter", c.Name, p.Name)
 			}
+			if p.Name == c.Content {
+				content = true
+			}
 		}
+		if c.Content != "" && !content {
+			t.Errorf("%s's content is %q, which it has no parameter for", c.Name, c.Content)
+		}
+	}
+	if len(catalog.Icons) == 0 {
+		t.Error("no icons")
 	}
 }
 
@@ -46,24 +55,43 @@ func TestPromptListsEveryComponent(t *testing.T) {
 	catalog := Load()
 	prompt := catalog.Prompt(false)
 	for _, c := range catalog.Components {
-		if c.Retired {
+		if c.Retired || c.Hidden {
 			continue
 		}
 		if !strings.Contains(prompt, "\n"+signature(c)+"\n") {
 			t.Errorf("prompt does not list %s", signature(c))
 		}
 	}
-	if !strings.Contains(prompt, "```openchat-ui") {
-		t.Error("prompt does not name the block's language")
+	if strings.Contains(prompt, "openchat-ui") {
+		t.Error("the prompt still teaches the older blocks")
+	}
+	if strings.Contains(prompt, "\n<circle") {
+		t.Error("svg's shapes are listed one by one")
+	}
+}
+
+// How a signature reads, as the guide's "Components" says it does.
+func TestSignature(t *testing.T) {
+	want := map[string]string{
+		"Tab":    "<Tab label: string>: elements",
+		"Steps":  "<Steps>: <Step>s",
+		"Grid":   "<Grid columns: integer 1-4 = 2>: elements",
+		"Switch": "<Switch checked: boolean; onChange: function; label: string />",
+		"Badge":  "<Badge tone: neutral | info | success | warning | danger = neutral>: string",
+	}
+	for _, c := range Load().Components {
+		if w, ok := want[c.Name]; ok && signature(c) != w {
+			t.Errorf("signature(%s) = %q, want %q", c.Name, signature(c), w)
+		}
 	}
 }
 
 func TestRetiredComponentsAreNotTaught(t *testing.T) {
 	prompt := Load().Prompt(false)
-	if strings.Contains(prompt, "\nTable(") {
+	if strings.Contains(prompt, "\n<Table") {
 		t.Error("the retired Table component is still in the model's instructions")
 	}
-	if !strings.Contains(prompt, "Markdown tables") {
+	if !strings.Contains(prompt, "Markdown table") {
 		t.Error("the instructions no longer say tables are Markdown")
 	}
 }
@@ -84,7 +112,7 @@ func TestPromptPicturesFollowImageSearch(t *testing.T) {
 // A retired parameter is read but never taught: Image's old src.
 func TestRetiredParametersAreNotTaught(t *testing.T) {
 	prompt := Load().Prompt(true)
-	if !strings.Contains(prompt, "\nImage(image?, alt?, caption?, link?, aspect?)\n") || strings.Contains(prompt, "src:") {
+	if !strings.Contains(prompt, "\n<Image image?: string; alt?: string;") || strings.Contains(prompt, "src?:") {
 		t.Error("Image's retired src is in the model's instructions")
 	}
 }

@@ -1,19 +1,19 @@
-import { NotebookPen, X } from 'lucide-react-native'
+import { MessageSquareQuote, NotebookPen, X } from 'lucide-react-native'
 import { useTranslation } from 'react-i18next'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 
 import { useColors } from '@/theme'
 
-/** A writing block's passage waiting in the composer: what the request is about. */
-export function QuoteCard({ title, passage, onRemove }: { title: string; passage: string; onRemove: () => void }) {
+/** A passage waiting in the composer, of a writing block or (no title) of an answer: what the request is about. */
+export function QuoteCard({ title, passage, onRemove }: { title?: string; passage: string; onRemove: () => void }) {
   const { t } = useTranslation()
   const colors = useColors()
   return (
     <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.line }]}>
-      <NotebookPen size={15} color={colors.text3} />
+      {title ? <NotebookPen size={15} color={colors.text3} /> : <MessageSquareQuote size={15} color={colors.text3} />}
       <View style={styles.body}>
         <Text style={[styles.label, { color: colors.text3 }]} numberOfLines={1}>
-          {t('document.quote-label')} · {title}
+          {title ? `${t('document.quote-label')} · ${title}` : t('mobile.ask-answer.quoted')}
         </Text>
         <Text style={[styles.passage, { color: colors.text2 }]} numberOfLines={2}>
           {passage}

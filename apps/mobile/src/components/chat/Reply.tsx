@@ -1,33 +1,37 @@
 import type { MessagePart, ModelMark } from '@openchat/api-client'
 import * as Clipboard from 'expo-clipboard'
 import { router } from 'expo-router'
-import { AlarmClock, Brain, Check, Copy, MessageCircleQuestion, RotateCcw } from 'lucide-react-native'
+import { AlarmClock, Brain, Check, Copy, MessageCircleQuestion, MessageSquareQuote, RotateCcw } from 'lucide-react-native'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 
 import { answersOf, ASK_USER, parseQuestions } from '@openchat/chat-core/ask-user'
 import { BROWSER_TOOL, browserProgressOf } from '@openchat/chat-core/browser-tool'
-import { splitSegments } from '@openchat/chat-core/genui/segments'
 import { DOCUMENT_TOOL, documentChangeOf, documentOpOf } from '@openchat/chat-core/document-tool'
+import { IMAGE_TOOL, imageRequestOf, picturesOf } from '@openchat/chat-core/image-tool'
 import { MEMORY_TOOL, memoryChangeOf } from '@openchat/chat-core/memory-tool'
 import type { Refusal } from '@openchat/chat-core/moderation-refusal'
 import { isPluginTool, pluginProgressOf, waitingCalls } from '@openchat/chat-core/plugin-code'
+import { parsePlan, planDecisionOf, RESEARCH_PLAN } from '@openchat/chat-core/research-plan'
 import { launchesOf, SUBAGENT_TOOL } from '@openchat/chat-core/subagents'
 import { TASK_TOOL, taskChangeOf } from '@openchat/chat-core/task-tool'
 import { describeSchedule } from '@openchat/chat-core/tasks'
 import { mayStallWriting } from '@openchat/chat-core/arrival'
 import { processSpan, processThinking, type ReplyEntryKind } from '@openchat/chat-core/reply-process'
 import type { ActivityItem, ActivityNote, ToolActivityStep, ToolStatus } from '@openchat/chat-core/tool-activity'
-import { turnText, type AssistantTurn } from '@openchat/chat-core/transcript'
+import { failedAttempt, turnText, type AssistantTurn } from '@openchat/chat-core/transcript'
 
 import { useStillWriting } from '@/hooks/still-writing'
+import { ModelIcon } from '@/components/ModelIcon'
 import { useColors } from '@/theme'
 import { ActivityLine } from './Activity'
 import { BrowserConfirmCard } from './BrowserConfirmCard'
 import { DocumentCard } from './DocumentCard'
-import { GenUIBlock } from './genui/GenUIBlock'
-import { Markdown } from './Markdown'
+import { AnswerText } from './AnswerText'
+import { GeneratedPictures } from './GeneratedPictures'
+import { LinkPreviews } from './Markdown'
+import { ResearchPlanCard, type PlanActions } from './ResearchPlanCard'
 import { PluginConfirmCard } from './PluginConfirmCard'
 import { LiveText, ThinkingOrb } from './ThinkingOrb'
 import { SubagentLaunchLine } from './SubagentLines'
@@ -44,18 +48,6 @@ const ERROR_CODES = [
   'tool_markup',
   'connection_lost',
 ] as const
-
-/** An answer's text: prose as Markdown, `openchat-ui` blocks as components. */
-export function AnswerText({ text, streaming, fresh = false }: { text: string; streaming: boolean; fresh?: boolean }) {
-  const segments = splitSegments(text, streaming)
-  return segments.map((segment, i) =>
-    segment.kind === 'ui' ? (
-      <GenUIBlock key={i} source={segment.source} complete={segment.complete} />
-    ) : (
-      <Markdown key={i} text={segment.text} streaming={streaming && i === segments.length - 1} fresh={fresh} />
-    ),
-  )
-}
 
 function Notice({ tone, children }: { tone: 'error' | 'quiet'; children: ReactNode }) {
   const colors = useColors()
@@ -110,10 +102,14 @@ interface ReplyProps {
   modelId: string
   /** The last answer only: answer again. */
   onRegenerate?: () => void
+  /** Opens the answer's words to quote a passage of into the next message (AskSheet). */
+  onQuote?: (text: string) => void
   /** The call id of the model's question this reply waits on, if it does. */
   askingCallId?: string | null
   /** Brings the waiting question's panel back over the composer. */
   onOpenQuestion?: () => void
+  /** What can be done with a deep research's plan. */
+  plan?: PlanActions
 }
 
 /**
@@ -124,7 +120,7 @@ interface ReplyProps {
  * place (`r<n>:<i>`), never by a message id, so a part keeps its element - and
  * its reveal - across the hand-over from the live run to the message list.
  */
-export function Reply({ turn, model, modelId, onRegenerate, askingCallId, onOpenQuestion }: ReplyProps) {
+export function Reply({ turn, model, modelId, onRegenerate, onQuote, askingCallId, onOpenQuestion, plan: planActions }: ReplyProps) {
   const { t, i18n } = useTranslation()
   const colors = useColors()
   const live = turn.live
@@ -138,7 +134,8 @@ export function Reply({ turn, model, modelId, onRegenerate, askingCallId, onOpen
     return running ? 'pending' : 'interrupted'
   }
 
-  const renderParts = (parts: MessagePart[], prefix: string, streaming: boolean, fresh: (index: number) => boolean): Block[] =>
+  // `writtenAt`: when the response was saved, for a plan's countdown.
+  const renderParts = (parts: MessagePart[], prefix: string, streaming: boolean, fresh: (index: number) => boolean, writtenAt = ''): Block[] =>
     parts.map((part, index): Block => {
       const key = `${prefix}:${index}`
       const isLast = index === parts.length - 1
@@ -180,6 +177,41 @@ export function Reply({ turn, model, modelId, onRegenerate, askingCallId, onOpen
                 />
               ),
             }
+          }
+          if (part.name === RESEARCH_PLAN) {
+            // A deep research's plan is a card in the reply, with its buttons while it waits.
+            const plan = parsePlan(part.arguments)
+            const result = turn.results[part.id]
+            if (result?.status === 'failed') return null
+            if (!plan) return streaming ? { key, node: <QuietLine key={key} text={t('chat.research.preparing')} pulse /> } : null
+            const decided = planDecisionOf(result)
+            const waitingOn = planActions?.callId === part.id ? planActions : null
+            return {
+              key,
+              node: (
+                <ResearchPlanCard
+                  key={key}
+                  plan={plan}
+                  state={decided ? decided.decision : waitingOn || (!result && running) ? 'pending' : 'skipped'}
+                  writtenAt={writtenAt}
+                  busy={!waitingOn || waitingOn.busy}
+                  editing={planActions?.editing === part.id}
+                  onStart={waitingOn ? () => waitingOn.onStart(part.id) : undefined}
+                  onCancel={waitingOn ? () => waitingOn.onCancel(part.id) : undefined}
+                  onEdit={waitingOn ? () => waitingOn.onEdit(part.id, plan.title) : undefined}
+                />
+              ),
+            }
+          }
+          if (part.name === IMAGE_TOOL) {
+            // Pictures are the reply itself: the placeholder while they are made,
+            // the pictures once they are. A call that made none is a failed step.
+            const result = turn.results[part.id]
+            const pending = !result && (streaming || running)
+            if (picturesOf(result).length > 0 || (pending && imageRequestOf(part)?.prompt)) {
+              return { key, node: <GeneratedPictures key={key} call={part} result={result} removed={turn.removed} conversationId={conversationId} /> }
+            }
+            if (pending) return null
           }
           if (part.name === DOCUMENT_TOOL) {
             // A document written or changed is part of the reply itself; one
@@ -264,8 +296,11 @@ export function Reply({ turn, model, modelId, onRegenerate, askingCallId, onOpen
   const entries: Block[] = []
   for (const [position, response] of turn.responses.entries()) {
     const arrived = Boolean(live?.fresh.includes(response.id))
-    entries.push(...renderParts(response.parts, `r${position}`, false, () => arrived))
-    if (response.stopReason === 'error') {
+    const failed = failedAttempt(turn, position)
+    if (!failed.replaced) entries.push(...renderParts(response.parts, `r${position}`, false, () => arrived, response.createdAt))
+    if (failed.retried) {
+      // Tried again: not the reply's failure.
+    } else if (response.stopReason === 'error') {
       const known = ERROR_CODES.find((c) => c === response.errorCode)
       entries.push({
         key: `${response.id}:error`,
@@ -332,26 +367,47 @@ export function Reply({ turn, model, modelId, onRegenerate, askingCallId, onOpen
 
   const text = turnText(turn)
   return (
-    <View style={styles.reply}>
-      <Text style={[styles.modelName, { color: colors.text3 }]}>{model?.name ?? modelId}</Text>
-      <View style={styles.body}>{blocks}</View>
-      {compacting ? (
-        <QuietLine text={t('chat.compaction.running')} pulse />
-      ) : (waiting || retrying) && span === null ? (
-        <QuietLine text={retrying ? t('chat.retrying') : ''} pulse />
-      ) : stillWriting ? (
-        <QuietLine text={t('chat.still-writing')} pulse />
-      ) : null}
-      {!running && (text || onRegenerate) ? (
-        <View style={styles.actions}>
-          {text ? <CopyButton text={text} /> : null}
-          {onRegenerate ? (
-            <Pressable hitSlop={8} style={styles.action} accessibilityLabel={t('chat.regenerate')} onPress={onRegenerate}>
-              <RotateCcw size={17} color={colors.text2} />
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
+    <LinkPreviews.Provider value={conversationId ?? null}>
+      <View style={styles.reply}>
+        <Who model={model} modelId={modelId} />
+        {/* Left out while empty, or its gap would push the line under it down from where the message on its way had it. */}
+        {blocks.length > 0 ? <View style={styles.body}>{blocks}</View> : null}
+        {compacting ? (
+          <QuietLine text={t('chat.compaction.running')} pulse />
+        ) : (waiting || retrying) && span === null ? (
+          <QuietLine text={retrying ? t('chat.retrying') : ''} pulse />
+        ) : stillWriting ? (
+          <QuietLine text={t('chat.still-writing')} pulse />
+        ) : null}
+        {!running && (text || onRegenerate) ? (
+          <View style={styles.actions}>
+            {text ? <CopyButton text={text} /> : null}
+            {text && onQuote ? (
+              <Pressable hitSlop={8} style={styles.action} accessibilityRole="button" accessibilityLabel={t('chat.ask-selection')} onPress={() => onQuote(text)}>
+                <MessageSquareQuote size={17} color={colors.text2} />
+              </Pressable>
+            ) : null}
+            {onRegenerate ? (
+              <Pressable hitSlop={8} style={styles.action} accessibilityLabel={t('chat.regenerate')} onPress={onRegenerate}>
+                <RotateCcw size={17} color={colors.text2} />
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    </LinkPreviews.Provider>
+  )
+}
+
+/** Whose answer it is: the model's mark and name. */
+function Who({ model, modelId }: { model?: ModelMark; modelId: string }) {
+  const colors = useColors()
+  return (
+    <View style={styles.who}>
+      {model ? <ModelIcon providerId={model.providerId} family={model.family} name={model.name} size={20} /> : null}
+      <Text style={[styles.modelName, { color: colors.text2 }]} numberOfLines={1}>
+        {model?.name ?? modelId}
+      </Text>
     </View>
   )
 }
@@ -408,7 +464,7 @@ export function RefusedReply({ model, modelId, refusal }: { model?: ModelMark; m
   const colors = useColors()
   return (
     <View style={styles.reply}>
-      <Text style={[styles.modelName, { color: colors.text3 }]}>{model?.name ?? modelId}</Text>
+      <Who model={model} modelId={modelId} />
       <View style={[styles.refused, { backgroundColor: colors.errFill }]}>
         <Text style={[styles.refusedTitle, { color: colors.errInk }]}>{t('chat.refused.title')}</Text>
         <Text style={[styles.refusedText, { color: colors.text }]}>{t('chat.refused.text')}</Text>
@@ -424,18 +480,18 @@ export function RefusedReply({ model, modelId, refusal }: { model?: ModelMark; m
 
 /** The reply to a message on its way: the model's name, and that it is at work. */
 export function PendingReply({ model, modelId }: { model?: ModelMark; modelId: string }) {
-  const colors = useColors()
   return (
     <View style={styles.reply}>
-      <Text style={[styles.modelName, { color: colors.text3 }]}>{model?.name ?? modelId}</Text>
+      <Who model={model} modelId={modelId} />
       <QuietLine text="" pulse />
     </View>
   )
 }
 
 const styles = StyleSheet.create({
-  reply: { gap: 8 },
-  modelName: { fontSize: 13, lineHeight: 18 },
+  reply: { gap: 10 },
+  who: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  modelName: { flexShrink: 1, fontSize: 15, lineHeight: 22, fontWeight: '500' },
   body: { gap: 12 },
   foldHead: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28 },
   foldTitle: { fontSize: 14, lineHeight: 20 },

@@ -1,7 +1,7 @@
 import { router } from 'expo-router'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native'
 
 import type { Personalization } from '@openchat/api-client'
 
@@ -10,6 +10,7 @@ import { Group, Help, Row, SettingsPage } from '@/components/settings/parts'
 import { useMemories, usePersonalization, useSaveRefusalText, useUpdatePersonalization } from '@/hooks/memory'
 import { toast } from '@/lib/toast'
 import { Toggle } from '@/components/Toggle'
+import { TextInput } from '@/components/TextInput'
 import { useColors } from '@/theme'
 
 /**
@@ -156,9 +157,9 @@ function Instruction({ label, placeholder, value, max, onChange }: { label: stri
 const styles = StyleSheet.create({
   spinner: { marginTop: 40 },
   section: { gap: 10 },
-  heading: { fontSize: 16, fontWeight: '600', paddingHorizontal: 4 },
+  heading: { fontSize: 16, fontWeight: '600' },
   field: { gap: 6, marginTop: 4 },
-  label: { fontSize: 14, fontWeight: '500', paddingHorizontal: 4 },
+  label: { fontSize: 14, fontWeight: '500' },
   area: { minHeight: 96, borderRadius: 16, paddingHorizontal: 14, paddingTop: 12, paddingBottom: 12, fontSize: 15, lineHeight: 21, textAlignVertical: 'top' },
-  counter: { fontSize: 12, textAlign: 'right', paddingHorizontal: 4 },
+  counter: { fontSize: 12, textAlign: 'right' },
 })

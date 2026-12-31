@@ -1,14 +1,16 @@
-// Package genui tells a model how to answer with interface components.
+// Package genui tells a model how to answer with an interface.
 //
-// A model that is allowed to may put an `openchat-ui` fenced block in its
-// Markdown answer. The block holds declarations in OpenChat's UI language, which
-// the web app parses as it streams and renders with the chat's own components.
-// Nothing in a block is executed: it names components from a fixed catalogue
-// and gives them values, and anything outside the catalogue is dropped.
+// A model that is allowed to writes its answer as Markdown with JSX in it, and
+// JavaScript for what the reader can change: the components are a fixed
+// catalogue, from whole ones (Card, Chart) to the parts of a layout (Box, svg).
+// The web app and the mobile app compile the answer as it streams and run its
+// script in an interpreter of our own (packages/chat-core/src/genui), which
+// reaches nothing but the language and this catalogue; what is outside it is
+// dropped.
 //
 // The catalogue is api/genui-catalog.json, copied here by `make generate-genui`.
-// The same file is what the web app validates against, so the components the
-// model is told about are exactly the components the page can draw.
+// The same file is what the apps validate against, so the components the
+// model is told about are exactly the components they can draw.
 package genui
 
 import (
@@ -23,7 +25,9 @@ var catalogJSON []byte
 
 // Catalog is the component catalogue.
 type Catalog struct {
-	Version    int         `json:"version"`
+	Version int `json:"version"`
+	// Icons are the names a parameter of type icon takes.
+	Icons      []string    `json:"icons"`
 	Components []Component `json:"components"`
 	// Pictures is the rule for every picture a component shows: described
 	// for the server to find when image search is on, an address a source
@@ -38,6 +42,10 @@ type Component struct {
 	Name        string  `json:"name"`
 	Description string  `json:"description"`
 	Params      []Param `json:"params"`
+	// Content is the parameter that what is written between the tags fills.
+	Content string `json:"content"`
+	// Hidden components are described by another's description (svg's shapes).
+	Hidden bool `json:"hidden"`
 	// Retired components are no longer taught to the model, but the page still
 	// draws them, so a transcript that used one keeps rendering.
 	Retired bool `json:"retired"`
@@ -70,199 +78,177 @@ func Load() Catalog {
 // typeNames is how each parameter type is written in a signature.
 var typeNames = map[string]string{
 	"string":   "string",
-	"markdown": "markdown string",
+	"markdown": "Markdown",
 	"integer":  "integer",
 	"number":   "number",
 	"boolean":  "boolean",
-	"strings":  "[string, ...]",
-	"numbers":  "[number, ...]",
-	"cells":    "[[cell, ...], ...] where a cell is a string or a number",
-	"pairs":    `[["label", "value"], ...]`,
-	"node":     "component",
-	"nodes":    "[component, ...]",
+	"scalar":   "string | number | boolean",
+	"options":  "(string | number | { value, label })[]",
+	"action":   "function",
+	"icon":     "icon",
+	"strings":  "string[]",
+	"numbers":  "number[]",
+	"cells":    "(string | number)[][]",
+	"pairs":    `["label", "value"][]`,
+	"node":     "element",
+	"nodes":    "elements",
 }
 
-// Prompt is the system prompt section that teaches the language and the
+const guide = `## Interface
+
+You can build an interface into an answer: write Markdown as usual, and where
+seeing or trying something serves the reader better than reading about it, put
+JSX in it. The interface is made for this question. Decide what would make the
+answer clear - a comparison side by side, a drawing of how it works, a
+calculator for their numbers - and compose that.
+
+Prose is the foundation. Greetings, short answers, code, maths, opinions and
+personal conversations are prose only. Most answers need one or two pieces of
+interface, some none, and none needs a dashboard.
+
+What to reach for:
+- The answer depends on a number or a choice the reader has (servings, a loan, a
+  dose, a time zone, "what if"): controls (Slider, NumberInput, Select, Switch)
+  with the result worked out from them.
+- How something works, moves or fits together: an svg drawing, with a Slider or
+  Buttons when changing something shows it better.
+- Two to four things weighed against each other: a Card for each in a Grid.
+  Many attributes: an ordinary Markdown table.
+- Three or more numbers whose shape matters: a Chart. A few key figures: Stats
+  in a Grid.
+- A procedure: Steps. Dated events: a Timeline. One thing's details: KeyValues.
+- What something looks like: Image.
+- Practice and self-testing: a small quiz with Buttons and state.
+
+### How to write it
+
+- An element starts on its own line, outside any code fence, with a blank line
+  before and after. Never put it in a code fence: that shows the source.
+- Inside elements, text is Markdown and {expression} is JavaScript.
+  Outside them, braces are only text: to show a computed value in a sentence,
+  write the sentence in <Text>.
+- State and calculations go in a <script> block, just before the first element
+  that uses them. Keep each block short, so the interface appears early; a later
+  block sees what earlier ones defined, and all share one state.
+- The script is ordinary modern JavaScript with useState, useMemo and useRef
+  already defined, and may define components of its own as functions. Map over
+  arrays and use conditions as in React.
+- Controls call onChange with the new value itself: onChange={setServings}.
+- sendMessage("...") in a Button's onClick sends that text as the reader's next
+  message: use it when what they chose or worked out leads to a further question.
+  Write the message as they would, and let the button's text say what it asks.
+- There is no DOM, HTML element, CSS, className, style, import, fetch, timer,
+  async code or regular expression. Only the components below exist, with the
+  properties listed. Everything looks right without any properties for looks;
+  set one only when it carries meaning.
+- Label every control, and give results their units. Round what is shown.
+  Start from values that already answer the question as asked, so the answer is
+  complete before anything is touched, and say the main result in prose too.
+- Write everything the reader sees in their language. Do not repeat in prose
+  what the interface shows, and never mention JSX, components or scripts.
+- Never invent data, pictures or links to fill a component; with nothing real to
+  show, write prose. Colour carries meaning, never decoration.
+
+### Example
+
+Seven bagels take a little over twice a batch of three: about **1,170 g** of
+flour.
+
+<script>
+const [count, setCount] = useState(7)
+const batch = { Flour: 500, Water: 285, Salt: 10, Yeast: 5 } // grams, for 3
+const grams = (g) => Math.round((g * count) / 3)
+</script>
+
+<Card title="Bagel dough">
+  <Slider label="Bagels" value={count} onChange={setCount} min={1} max={24} />
+  <Grid columns={4}>
+    {Object.entries(batch).map(([name, g]) => (
+      <Stat key={name} label={name} value={grams(g) + " g"} />
+    ))}
+  </Grid>
+</Card>
+
+Knead one batch at a time if your mixer is small.
+
+### Components
+
+"?" marks a property that may be left out, "=" its default. What goes between a
+component's tags is after the colon.
+`
+
+// Prompt is the system prompt section that teaches the format and the
 // catalogue, with the pictures rule for image search on or off. It is stable —
 // it changes only with the catalogue and that switch — so it does not disturb a
 // provider's prompt cache.
 func (c Catalog) Prompt(imageSearch bool) string {
 	var b strings.Builder
-	b.WriteString(`## Interface components
-
-You can render structured parts of an answer as rich interface components in a
-fenced code block whose language is openchat-ui. Prose is the foundation, and
-you should actively mix in a focused component block whenever it makes the
-answer easier to scan, compare or act on than plain prose or a bullet list. Do
-not force a component where plain text reads better, and do not turn a brief
-reply into a dashboard.
-
-When to use which:
-- Parallel aspects, roles, pros/cons, options or structured takeaways of a
-  topic or analysis: 3 to 6 Cards in a Grid (or Tabs when each view has
-  substantial detail; a Carousel when pictures help browse).
-- Multi-item comparisons across the same attributes (specs, pricing, feature
-  matrices): an ordinary Markdown table, outside any block.
-- Numbers to highlight or a trend to show: 2 to 4 Stats in a Grid for key
-  figures; a Chart when the shape of three or more values matters.
-- An ordered procedure, tutorial or tracked plan: Steps (with a picture per
-  step when seeing the step helps); a list the reader ticks off themselves:
-  Checklist.
-- Dated events, a history, a schedule or an itinerary: a Timeline.
-- One subject's specification or profile: KeyValues.
-- What something looks like - an animal, a dish, a place, a device or an app's
-  screen: Image (or Gallery for a few views to compare).
-- Concepts, explanations and opinions: lead with prose, and use a focused
-  component (such as Cards in a Grid, Tabs, KeyValues or Steps) when breaking
-  down parallel dimensions, role differences, trade-offs or key takeaways helps
-  the reader grasp the structure faster; never replace necessary analysis with
-  cards alone.
-- Simple greetings, short single-sentence Q&A, pure code, pure maths, or
-  personal/emotional messages: prose and code only, no components.
-
-For example:
-- "What is a UI/UX designer role like?" - concise prose analysis plus a Grid of
-  Cards summarizing core dimensions (responsibilities, skills, trade-offs).
-- "Compare 4 laptops on CPU, RAM, weight and price" - an ordinary Markdown table.
-- "What does this fruit look like?" - an Image.
-- "How do I clean this device?" - Steps, pictures on each step.
-- "How did our numbers change this year?" - Stats, then a Chart.
-- "Write a Python binary search" or a quick greeting - prose/code only, no
-  components.
-
-Always:
-- Never invent data, pictures or links to fill a component; with nothing
-  real to show, write prose.
-- Colour carries meaning: tones, Badges and Callouts mark a status or a risk,
-  never decoration. A conclusion or a summary is prose, not a Callout.
-- Offer Choices only when the reader really has a direction to pick; never
-  for yes or no, never out of habit.
-- Do not turn a simple question into a dashboard, and do not wrap the whole
-  answer, or several unrelated things, in one Card.
-- Tables are ordinary Markdown tables, outside any block.
-
-How to place them:
-- Write the answer as prose and drop a block in exactly where its content
-  belongs, the way a figure sits in an article: a sentence or a heading, then
-  the block, then the prose carries on. Several small blocks spread through an
-  answer are better than one large block; keep each to one idea.
-- Write the text inside components in the reader's language. Do not repeat in
-  prose what a block already shows, and never mention the block, its syntax or
-  "openchat-ui" to the reader.
-
-Inside the block, write one declaration per line:
-
-    name = Component(arg, arg, key: value)
-
-- The first declaration is what is shown; usually name it root.
-- Arguments go in the order listed below; optional ones may be given by key
-  instead, in any order, after the positional ones.
-- Values are JSON literals ("text", 42, true, null, [..]) or names of other
-  declarations. A name may be used before it is declared: declare the outline
-  first and the details after, so the layout appears while you write.
-- Strings use double quotes and JSON escapes; never break a string across lines.
-- Only the components below exist. Do not invent components, parameters or values.
-
-Components:
-`)
+	b.WriteString(guide)
 	for _, component := range c.Components {
-		if component.Retired {
+		if component.Retired || component.Hidden {
 			continue
 		}
-		b.WriteString("\n")
-		b.WriteString(signature(component))
-		b.WriteString("\n    ")
-		b.WriteString(component.Description)
-		b.WriteString("\n")
-		for _, param := range component.Params {
-			if param.Retired {
-				continue
-			}
-			if detail := paramDetail(param); detail != "" {
-				fmt.Fprintf(&b, "    %s: %s\n", param.Name, detail)
-			}
-		}
+		fmt.Fprintf(&b, "\n%s\n    %s\n", signature(component), component.Description)
 	}
+	fmt.Fprintf(&b, "\nIcons: %s.\n", strings.Join(c.Icons, ", "))
 
 	pictures := c.Pictures.Sources
 	if imageSearch {
 		pictures = c.Pictures.Search
 	}
 	if pictures != "" {
-		b.WriteString("\nPictures (Image, Gallery, Media, and a Card's, Step's or Article's image):\n")
+		b.WriteString("\n### Pictures (Image, Media, and a Card's, Step's or Article's image)\n\n")
 		b.WriteString(pictures)
 		b.WriteString("\n")
 	}
-
-	b.WriteString(`
-Example 1 — everyday topic breakdown with prose and a compact Card Grid:
-
-UI/UX design sits between product strategy and engineering: it is rewarding if you enjoy solving user problems, though seniority depends heavily on business impact rather than visuals alone.
-
-` + "```openchat-ui" + `
-root = Grid([c1, c2, c3], columns: 3)
-c1 = Card(title: "Core focus", subtitle: "User flows, interaction logic and visual craft", icon: "palette")
-c2 = Card(title: "Upside", subtitle: "High visibility and close work with product decisions", icon: "trending-up")
-c3 = Card(title: "Watch out", subtitle: "Hiring favors candidates who prove measurable outcomes", icon: "target")
-` + "```" + `
-
-Example 2 — status figures and ordered steps where they belong:
-
-The launch is on track overall; QA needs one more week.
-
-` + "```openchat-ui" + `
-root = Grid([s1, s2, s3], columns: 3)
-s1 = Stat("Open bugs", "14", change: "-9 this week", trend: "down", tone: "good")
-s2 = Stat("Test coverage", "82%", change: "+4%", trend: "up", tone: "good")
-s3 = Stat("Days to launch", "12")
-` + "```" + `
-
-Regression testing is the last open item:
-
-` + "```openchat-ui" + `
-root = Steps([p1, p2, p3])
-p1 = Step("Freeze features", status: "done")
-p2 = Step("Finish regression testing", detail: "Payments and onboarding remain.", status: "current")
-p3 = Step("Ship to production")
-` + "```" + `
-`)
 	return b.String()
 }
 
+// signature is a component as the model would write it, its properties in the
+// place of their values: <Tab label: string>: elements.
 func signature(component Component) string {
-	args := make([]string, 0, len(component.Params))
+	var b strings.Builder
+	b.WriteString("<" + component.Name)
+	content := ""
 	for _, param := range component.Params {
 		if param.Retired {
 			continue
 		}
-		arg := param.Name
-		if !param.Required {
-			arg += "?"
+		if param.Name == component.Content {
+			content = paramType(param)
+			continue
 		}
-		args = append(args, arg)
+		b.WriteString(" " + param.Name)
+		if !param.Required && param.Default == nil {
+			b.WriteString("?")
+		}
+		b.WriteString(": " + paramType(param))
+		if param.Default != nil {
+			fmt.Fprintf(&b, " = %v", param.Default)
+		}
+		b.WriteString(";")
 	}
-	return fmt.Sprintf("%s(%s)", component.Name, strings.Join(args, ", "))
+	signature := strings.TrimSuffix(b.String(), ";")
+	if content == "" {
+		return signature + " />"
+	}
+	return signature + ">: " + content
 }
 
-func paramDetail(param Param) string {
-	var parts []string
+func paramType(param Param) string {
+	name := typeNames[param.Type]
 	switch {
 	case param.Type == "enum":
-		quoted := make([]string, 0, len(param.Values))
-		for _, value := range param.Values {
-			quoted = append(quoted, `"`+value+`"`)
-		}
-		parts = append(parts, "one of "+strings.Join(quoted, ", "))
-	case param.Type == "nodes" && len(param.Of) > 0:
-		parts = append(parts, "["+strings.Join(param.Of, ", ")+", ...]")
-	default:
-		parts = append(parts, typeNames[param.Type])
+		name = strings.Join(param.Values, " | ")
+	case param.Type == "node" && len(param.Of) > 0:
+		name = "<" + param.Of[0] + ">"
+	case param.Type == "nodes" && len(param.Of) == 1:
+		name = "<" + param.Of[0] + ">s"
+	case param.Type == "nodes" && len(param.Of) > 1:
+		name = "shapes"
 	}
 	if param.Min != nil && param.Max != nil {
-		parts = append(parts, fmt.Sprintf("%d to %d", *param.Min, *param.Max))
+		name += fmt.Sprintf(" %d-%d", *param.Min, *param.Max)
 	}
-	if param.Default != nil {
-		parts = append(parts, fmt.Sprintf("default %v", param.Default))
-	}
-	return strings.Join(parts, ", ")
+	return name
 }

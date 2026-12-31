@@ -25,6 +25,9 @@ export function versionCode(v: string): number {
   return major! * 1_000_000 + minor! * 10_000 + patch! * 100 + (rc ? Math.min(rc, 98) : 99)
 }
 
+/** Given to both that name it: `false` for the picker, which takes no videos, would take it from the whole app. */
+const MICROPHONE = 'OpenChat uses the microphone to turn your voice into text.'
+
 export default ({ config }: ConfigContext): ExpoConfig => ({
   ...config,
   name: development ? 'OpenChat Dev' : 'OpenChat',
@@ -57,7 +60,9 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     'expo-localization',
     // Photos come through the system's picker (no media permission); the
     // camera asks for its own.
-    ['expo-image-picker', { photosPermission: false, cameraPermission: 'OpenChat uses the camera to take a photo for your message.', microphonePermission: false }],
+    ['expo-image-picker', { photosPermission: false, cameraPermission: 'OpenChat uses the camera to take a photo for your message.', microphonePermission: MICROPHONE }],
+    // Voice input. It records on the page only, and plays nothing.
+    ['expo-audio', { microphonePermission: MICROPHONE, enableBackgroundPlayback: false, enableBackgroundRecording: false }],
     // Sharing text, a picture or a file from another app into a new chat. The
     // iOS share extension comes with the iOS app.
     [

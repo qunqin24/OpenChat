@@ -1,7 +1,7 @@
 import type { TraceRequest } from '@openchat/api-client'
 import { describe, expect, it } from 'vitest'
 
-import { traceFigures, traceRows, traceSpans, type TraceMessage } from './trace'
+import { describeParts, prettyJson, traceFigures, traceRows, traceSpans, type TraceMessage } from './trace'
 
 const system: TraceMessage = { role: 'system', parts: [{ type: 'text', text: 'You are OpenChat.' }] }
 const user: TraceMessage = { role: 'user', parts: [{ type: 'text', text: '[Date: 2026-10-27]\n搜索今天的新闻' }] }
@@ -83,5 +83,20 @@ describe('traceSpans', () => {
 describe('traceFigures', () => {
   it('reads throughput after the first token and the cache hit rate', () => {
     expect(traceFigures(first)).toEqual({ generationMs: 600, throughput: 50, promptTokens: 400, cacheHit: 0.75 })
+  })
+})
+
+describe('describeParts', () => {
+  it('says what each part is, then what it says', () => {
+    expect(describeParts([...call.parts, ...result.parts])).toBe(
+      '〔reasoning〕\nI should search.\n\n〔tool_call web_search〕 {"query":"news"}\n\n〔tool_result web_search〕\nresults…',
+    )
+  })
+})
+
+describe('prettyJson', () => {
+  it('lays out JSON and leaves anything else', () => {
+    expect(prettyJson('{"a":1}')).toBe('{\n  "a": 1\n}')
+    expect(prettyJson('{"a":')).toBe('{"a":')
   })
 })

@@ -3,10 +3,10 @@ import { useInfiniteQuery } from '@tanstack/react-query'
 import * as DocumentPicker from 'expo-document-picker'
 import { downloadAsync } from 'expo-file-system/legacy'
 import * as ImagePicker from 'expo-image-picker'
-import { Camera, Check, ChevronLeft, ChevronRight, FileUp, Globe, Image as ImageIcon, LibraryBig, MessagesSquare, type LucideIcon } from 'lucide-react-native'
+import { AppWindow, BookOpen, Camera, Check, ChevronLeft, ChevronRight, FileUp, Globe, Image as ImageIcon, LibraryBig, MessagesSquare, Telescope, type LucideIcon } from 'lucide-react-native'
 import { useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native'
 
 import { queryKeys } from '@openchat/chat-core/query-keys'
 import { displayTitle } from '@openchat/chat-core/titles'
@@ -17,7 +17,9 @@ import { api, unwrap } from '@/lib/api'
 import { toast } from '@/lib/toast'
 import { cachePath, onServer, type LocalFile } from '@/lib/upload'
 import { Toggle } from '@/components/Toggle'
+import { TextInput } from '@/components/TextInput'
 import { useColors } from '@/theme'
+import { SkillRows, type SkillChoices } from './SkillList'
 
 export type PickedFile = LocalFile & { width?: number; height?: number }
 
@@ -35,17 +37,25 @@ interface Props {
   current?: string
   /** Whether the model may go on the web; absent where it cannot (the feature is off, or the model takes no tools). */
   web?: { on: boolean; onToggle: () => void }
+  /** The skills to pick, where they can be. */
+  skills?: SkillChoices
+  /** Deep research, where it is offered and not yet picked: what is left of the month's allowance. */
+  research?: { left: number; unlimited: boolean; resetsAt: string; onPick: () => void }
+  /** Opens the browser for the conversation, where it is offered and closed. */
+  onOpenBrowser?: () => void
 }
 
-type View_ = 'main' | 'library' | 'conversations'
+type View_ = 'main' | 'library' | 'conversations' | 'skills'
 
 /**
  * What can go with a message (the web's AttachMenu): photos through the
  * system's picker, a photo taken now, any file, a file sent before (the
- * library), or another conversation to refer to.
+ * library), or another conversation to refer to; and what the message can ask
+ * for: skills, deep research, the browser, web search.
  */
-export function AttachMenu({ open, onClose, onFiles, canImages, onRefer, referred, current, web }: Props) {
-  const { t } = useTranslation()
+export function AttachMenu({ open, onClose, onFiles, canImages, onRefer, referred, current, web, skills, research, onOpenBrowser }: Props) {
+  const { t, i18n } = useTranslation()
+  const colors = useColors()
   const [view, setView] = useState<View_>('main')
   const close = () => {
     setView('main')
@@ -85,19 +95,58 @@ export function AttachMenu({ open, onClose, onFiles, canImages, onRefer, referre
     }
   }
 
+  // What is left this month, or when more come.
+  const researchNote = !research
+    ? ''
+    : research.unlimited
+      ? t('chat.attach.research-desc')
+      : research.left > 0
+        ? `${t('chat.attach.research-desc')} · ${t('chat.attach.research-left', { count: research.left })}`
+        : t('chat.attach.research-used', { date: new Date(research.resetsAt).toLocaleDateString(i18n.language, { month: 'long', day: 'numeric' }) })
+
   return (
     <Sheet open={open} onClose={close}>
       {view === 'main' ? (
         <View style={styles.main}>
-          {/* What comes from the phone, a tap each; a model that cannot see pictures leaves their tiles dim. */}
-          <View style={styles.tiles}>
+          {/* What comes from the phone, a tap each; one group; a model that cannot see pictures leaves theirs dim. */}
+          <View style={[styles.tiles, { backgroundColor: colors.well }]}>
             <Tile Icon={Camera} label={t('mobile.attach-camera')} onPress={then(camera)} disabled={!canImages} />
+            <View style={[styles.rule, { backgroundColor: colors.line }]} />
             <Tile Icon={ImageIcon} label={t('mobile.attach-photos')} onPress={then(photos)} disabled={!canImages} />
+            <View style={[styles.rule, { backgroundColor: colors.line }]} />
             <Tile Icon={FileUp} label={t('mobile.attach-files')} onPress={then(files)} />
           </View>
           <Item Icon={LibraryBig} label={t('chat.attach.library-title')} detail={t('mobile.attach-library-hint')} onPress={() => setView('library')} />
           {onRefer ? (
             <Item Icon={MessagesSquare} label={t('chat.attach.conversation')} detail={t('mobile.attach-conversation-hint')} onPress={() => setView('conversations')} />
+          ) : null}
+          {skills ? <Item Icon={BookOpen} label={t('settings.skills.title')} detail={t('mobile.composer-skills.hint')} onPress={() => setView('skills')} /> : null}
+          {research ? (
+            <Item
+              Icon={Telescope}
+              label={t('chat.attach.research')}
+              detail={researchNote}
+              note={researchNote}
+              disabled={!research.unlimited && research.left === 0}
+              onPress={() => {
+                research.onPick()
+                close()
+              }}
+              right={<View />}
+            />
+          ) : null}
+          {onOpenBrowser ? (
+            <Item
+              Icon={AppWindow}
+              label={t('chat.attach.browser')}
+              detail={t('chat.attach.browser-desc')}
+              note={t('chat.attach.browser-desc')}
+              onPress={() => {
+                onOpenBrowser()
+                close()
+              }}
+              right={<View />}
+            />
           ) : null}
           {/* A setting, not a way in: it switches where it is and the menu stays open. */}
           {web ? (
@@ -112,6 +161,15 @@ export function AttachMenu({ open, onClose, onFiles, canImages, onRefer, referre
         </View>
       ) : view === 'library' ? (
         <LibraryChoices onBack={() => setView('main')} onPick={(file) => void fromLibrary(file)} />
+      ) : view === 'skills' && skills ? (
+        <SkillPanel
+          skills={skills}
+          onBack={() => setView('main')}
+          onPick={(name) => {
+            skills.onPick(name)
+            close()
+          }}
+        />
       ) : (
         <ConversationChoices
           onBack={() => setView('main')}
@@ -136,7 +194,7 @@ const fromImage = (asset: ImagePicker.ImagePickerAsset): PickedFile => ({
   height: asset.height,
 })
 
-/** One of the row of square tiles: an icon over its name. */
+/** One of the group at the top: an icon over its name. */
 function Tile({ Icon, label, onPress, disabled }: { Icon: LucideIcon; label: string; onPress: () => void; disabled?: boolean }) {
   const colors = useColors()
   return (
@@ -145,9 +203,9 @@ function Tile({ Icon, label, onPress, disabled }: { Icon: LucideIcon; label: str
       disabled={disabled}
       accessibilityRole="button"
       accessibilityState={{ disabled }}
-      style={({ pressed }) => [styles.tile, { backgroundColor: pressed ? colors.field : colors.bubble }, disabled && styles.dim]}
+      style={({ pressed }) => [styles.tile, pressed && { backgroundColor: colors.press }, disabled && styles.dim]}
     >
-      <Icon size={24} color={colors.text} strokeWidth={1.75} />
+      <Icon size={23} color={colors.text} />
       <Text style={[styles.tileLabel, { color: colors.text }]} numberOfLines={1}>
         {label}
       </Text>
@@ -155,20 +213,56 @@ function Tile({ Icon, label, onPress, disabled }: { Icon: LucideIcon; label: str
   )
 }
 
-/** A way into a list of its own: what it is, a line on what it is for, and the way in. */
-function Item({ Icon, label, detail, onPress, right }: { Icon: LucideIcon; label: string; detail: string; onPress: () => void; right?: ReactNode }) {
+/** A way into a list of its own, or a setting; what it is for is said to a screen reader, and written under it where it has to be read. */
+function Item({
+  Icon,
+  label,
+  detail,
+  note,
+  disabled,
+  onPress,
+  right,
+}: {
+  Icon: LucideIcon
+  label: string
+  detail: string
+  note?: string
+  disabled?: boolean
+  onPress: () => void
+  right?: ReactNode
+}) {
   const colors = useColors()
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.item, pressed && { backgroundColor: colors.field }]} accessibilityRole="button">
-      <Icon size={22} color={colors.text} strokeWidth={1.75} />
-      <View style={styles.itemText}>
-        <Text style={[styles.label, { color: colors.text }]}>{label}</Text>
-        <Text style={[styles.detail, { color: colors.text3 }]} numberOfLines={1}>
-          {detail}
+    <Pressable
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [styles.item, pressed && { backgroundColor: colors.press }, disabled && styles.dim]}
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      accessibilityHint={detail}
+    >
+      <Icon size={22} color={colors.text} />
+      <View style={styles.itemBody}>
+        <Text style={[styles.label, { color: colors.text }]} numberOfLines={1}>
+          {label}
         </Text>
+        {note ? <Text style={[styles.itemNote, { color: colors.text3 }]}>{note}</Text> : null}
       </View>
       {right ?? <ChevronRight size={18} color={colors.text3} />}
     </Pressable>
+  )
+}
+
+function SkillPanel({ skills, onBack, onPick }: { skills: SkillChoices; onBack: () => void; onPick: (name: string) => void }) {
+  const { t } = useTranslation()
+  const [typed, setTyped] = useState('')
+  return (
+    <Panel title={t('settings.skills.title')} placeholder={t('mobile.composer-skills.search')} typed={typed} onType={setTyped} onBack={onBack}>
+      {/* The sheet scrolls: no list of its own inside it. */}
+      <View>
+        <SkillRows skills={skills} query={typed} onPick={onPick} />
+      </View>
+    </Panel>
   )
 }
 
@@ -223,7 +317,7 @@ function LibraryChoices({ onBack, onPick }: { onBack: () => void; onPick: (file:
           style={styles.list}
           onEndReached={() => library.hasNextPage && !library.isFetchingNextPage && void library.fetchNextPage()}
           renderItem={({ item }) => (
-            <Pressable onPress={() => onPick(item)} style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.field }]}>
+            <Pressable onPress={() => onPick(item)} style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.press }]}>
               <Text style={[styles.rowText, { color: colors.text }]} numberOfLines={1}>
                 {item.filename}
               </Text>
@@ -262,7 +356,7 @@ function ConversationChoices({ onBack, exclude, chosen, onPick }: { onBack: () =
               <Pressable
                 disabled={isChosen}
                 onPress={() => onPick({ conversationId: item.id, title: item.title })}
-                style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.field }]}
+                style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.press }]}
               >
                 <Text style={[styles.rowText, { color: isChosen ? colors.text3 : colors.text }]} numberOfLines={1}>
                   {displayTitle(item.title, t)}
@@ -278,21 +372,22 @@ function ConversationChoices({ onBack, exclude, chosen, onPick }: { onBack: () =
 }
 
 const styles = StyleSheet.create({
-  main: { gap: 6, paddingBottom: 4 },
-  tiles: { flexDirection: 'row', gap: 10, marginBottom: 8 },
-  tile: { flex: 1, aspectRatio: 1, maxHeight: 104, borderRadius: 22, alignItems: 'center', justifyContent: 'center', gap: 10 },
-  tileLabel: { fontSize: 14, fontWeight: '500' },
+  main: { paddingBottom: 2 },
+  tiles: { flexDirection: 'row', borderRadius: 22, marginBottom: 8, overflow: 'hidden' },
+  tile: { flex: 1, height: 84, alignItems: 'center', justifyContent: 'center', gap: 8 },
+  tileLabel: { fontSize: 14 },
+  rule: { width: StyleSheet.hairlineWidth, marginVertical: 20 },
   dim: { opacity: 0.4 },
-  item: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 12, paddingVertical: 12, borderRadius: 16 },
-  itemText: { flex: 1, gap: 3 },
-  label: { fontSize: 16, fontWeight: '600' },
-  detail: { fontSize: 13 },
+  item: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 56, paddingHorizontal: 10, borderRadius: 18 },
+  itemBody: { flex: 1, paddingVertical: 6 },
+  itemNote: { fontSize: 13, lineHeight: 18 },
+  label: { fontSize: 16 },
   panel: { gap: 10, paddingBottom: 8 },
   panelHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8 },
-  panelTitle: { fontSize: 15, fontWeight: '600' },
-  search: { height: 40, borderRadius: 20, paddingHorizontal: 14, fontSize: 15, marginHorizontal: 4 },
+  panelTitle: { fontSize: 17, fontWeight: '600' },
+  search: { height: 44, borderRadius: 22, paddingHorizontal: 16, fontSize: 16 },
   list: { maxHeight: 360 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 12 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 14 },
   rowText: { flex: 1, fontSize: 15 },
   note: { padding: 24, textAlign: 'center', fontSize: 14 },
 })

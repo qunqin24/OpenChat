@@ -74,9 +74,17 @@ WebKit（Safari，以及 iPhone 上的所有浏览器）照 Open WebUI 整个跳
 
 `mermaid.render` 必须传第三个参数 `drawingStage()`（一个 `position: fixed`、`visibility: hidden` 的容器）：不传时 Mermaid 在 `<body>` 末尾建临时节点排版，跨好几个 await 才删；`html`/`body`/`#root` 一屏高又不裁切，整页因此多出一张图的高度，窗口会冒出一条很长的滚动条（v1.4.0，展开含图表的思考时最明显）。
 
-## 智能 UI 的空块
+## 智能 UI 的格式与运行
 
-模型偶尔开了一个 `openchat-ui` 块又马上关上（多半是要写表格，而表格规定写在块外），以前显示成「这个界面无法显示」加一个空灰框；`splitSegments` 现在丢掉已结束的空块，还在输出的保留占位。
+照 ChatGPT 的 Intelligent UI：开启后模型的回答是 Markdown 加 JSX，状态和计算写在 `<script>` 里。界面随输出逐步出现，没写完就能操作。
+
+- **编译**（`chat-core/src/genui/compile.ts` 的 `compileAnswer`）：把回答切成正文、脚本、元素三种片段，JSX 转成普通 JavaScript 调用。只有另起一行、目录里有（或脚本里定义过）的标签才算元素；代码围栏里的一律是文字。元素的开始标签写完就能画，没闭合的由编译器补上；写到一半的标签、表达式和脚本先不画。元素里的 `{}` 是表达式，但 TeX 命令后的 `{}` 是文字；元素外的 `{}` 只有前面出现过脚本、且在行首时才算表达式。
+- **隔离**（`interpreter.ts`）：模型写的代码**不交给 JS 引擎执行**，没有 `eval`、iframe 或 worker，而是由我们自己的解释器逐个走语法树（acorn 解析）。脚本能碰到的只有语言本身和 `globals()` 里列出的东西：没有 DOM、网络、存储、定时器，对象没有原型，方法按白名单放行，正则禁用（匹配耗时不受步数限制）。每个片段有步数上限，死循环只会让那一块显示失败。新增全局量或方法时，不要让脚本拿到宿主的函数或对象，并在 `runtime.test.ts` 的 isolation 一组补用例。
+- **状态**（`runtime.ts` 的 `AnswerRuntime`）：每段回答一个，`AnswerText` 持有。每次渲染重跑整个程序，`useState` 的值按调用位置留在 runtime 里，所以后续内容到达时读者拖过的滑块不会跳回。状态不保存，刷新页面后回到初始值。渲染期间不能改状态，`Math.random` 每次渲染给同一串数。
+- **发消息**：`sendMessage` 只在按钮的 `onClick` 里有效，走 `ChoicesContext` 的 `pick`，和「选项」同一条路。不能发时（正在回答、不是最后一条回答），用到它的按钮禁用。
+- **组件**：目录是 `api/genui-catalog.json`，`content` 指明标签之间的内容填哪个参数，`hidden` 是只能用在 `svg` 里的图形。属性经 `resolve.ts` 的 `coerce` 校验，画图属性另经 `drawing.ts` 校验（只收数字、路径命令和颜色，不收 `url()`）。加组件时要同时加目录项和网页、App 两个 `GenUIBlock.tsx` 的渲染器。
+- **旧格式**：以前的回答用 `openchat-ui` 围栏和声明式语法（`parse.ts`、`resolve.ts`），仍照常显示，但不再教给模型。空的旧块直接丢掉，还在输出的保留占位。
+- **App 同样支持**：`apps/mobile` 的 `components/chat/AnswerText.tsx` 用同一套编译器和 runtime，组件画成原生控件（见[手机 App](../mobile.md) 的「GenUI 与预览」）。加组件时两边的渲染器都要加。
 
 ## 智能 UI 的图片（`api/pictures.go`、`images.go`，前端 `genui/found-image.ts`）
 
@@ -137,9 +145,13 @@ WebKit（Safari，以及 iPhone 上的所有浏览器）照 Open WebUI 整个跳
 
 模型请求失败、正在自动重试时（`live.retry`，来自事件 `retry_scheduled`），重试说在「模型在干活」的那一行里，不在上面另堆一条提示：回复还没有工具活动行时是思考行（`MessageItem` 给 `ThinkingLine` 传 `label`，「请求失败，正在重试…」，`chat.retrying`），有了活动行就由活动行的 `retrying` 状态说。
 
+中途断开的请求，服务端把已写出的部分存成一条 `stopReason: 'error'` 的消息，再在同一个 run 里重试。网页和 App 都用 chat-core 的 `failedAttempt` 决定怎么显示：run 还在继续或后面有同一 run 的回复，就不显示这次的报错；后面的尝试写出了内容，这次写的那部分也不再显示、不进复制的文字，因为重试是从头写的。重试都失败时，已写出的内容保留，报错由最后一次说。
+
 ## 对话导航（`components/chat/TurnNavigator.tsx`）
 
 转录右边、竖直居中的一排短横线，一条代表用户说的一句话，正在读的那条更深；平时都是短线，鼠标靠近（左边留 32px 的感应区）才拉长，正在读的那条最长（问题越过顶部下方 96px 那条线就算在读，滚到底时算最后一条）。悬停或聚焦时左边出卡片：问题一行、回答开头三行；点击滚到那条问题。条目由 chat-core 的 `turnOutline`（`outline.ts`，引用段落的请求只取文字、只有文件时显示文件名，回答经 `plainText` 粗略去掉 Markdown）从已画出的 turns 得出；用户消息带 `data-turn`（`UserMessage` 的 `anchor`）供定位。少于两条、右侧空白不足 88px（连感应区都放得下，不压正文）、旁边开着面板、追踪视图时不显示。Open WebUI 没有这个，参照的是 ChatGPT（它放左边，我们放右边）。
+
+App 没有悬停，改成点标题打开的面板，见[移动端](../mobile.md)；条目由 chat-core 的 `outline.ts` 生成，两边共用。
 
 ## 登录页预取（`lib/warm-app.ts`）
 

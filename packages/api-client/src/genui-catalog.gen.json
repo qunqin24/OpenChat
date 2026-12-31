@@ -1,10 +1,72 @@
 {
   "$comment": "GENERATED from api/genui-catalog.json by `make generate-genui`. DO NOT EDIT.",
-  "version": 1,
+  "version": 2,
+  "icons": [
+    "brain",
+    "code",
+    "shield",
+    "palette",
+    "rocket",
+    "lightbulb",
+    "book",
+    "graduation-cap",
+    "briefcase",
+    "chart",
+    "trending-up",
+    "wallet",
+    "globe",
+    "map-pin",
+    "calendar",
+    "clock",
+    "users",
+    "heart",
+    "star",
+    "zap",
+    "cpu",
+    "database",
+    "server",
+    "cloud",
+    "lock",
+    "mail",
+    "message",
+    "phone",
+    "camera",
+    "music",
+    "film",
+    "plane",
+    "car",
+    "home",
+    "shopping-cart",
+    "gift",
+    "coffee",
+    "utensils",
+    "leaf",
+    "sun",
+    "wrench",
+    "settings",
+    "search",
+    "file-text",
+    "flag",
+    "target",
+    "trophy",
+    "sparkles",
+    "package",
+    "smartphone",
+    "monitor",
+    "building",
+    "scale",
+    "stethoscope",
+    "dumbbell",
+    "newspaper",
+    "link",
+    "check",
+    "alert"
+  ],
   "components": [
     {
       "name": "Card",
       "description": "A raised container grouping a few things about one subject: a price with its breakdown, a plan's summary with its status. Use it for a small panel (icon, title, subtitle and a status Badge in its header, its content, a footer line); for three to six Cards with an icon, a title and a subtitle and no children in a Grid, introducing topics or options at a glance; and for Cards with an image in a Carousel, the picture as the cover and the titles beneath. Not for wrapping a whole answer or several unrelated things, nor for framing a paragraph that reads fine as prose. Peers in a Grid share the plain tone; accent marks only the one you recommend; muted is for a quieter card on its own. The image is a picture as the Pictures rules below say.",
+      "content": "children",
       "params": [
         {
           "name": "children",
@@ -26,68 +88,7 @@
         },
         {
           "name": "icon",
-          "type": "enum",
-          "values": [
-            "brain",
-            "code",
-            "shield",
-            "palette",
-            "rocket",
-            "lightbulb",
-            "book",
-            "graduation-cap",
-            "briefcase",
-            "chart",
-            "trending-up",
-            "wallet",
-            "globe",
-            "map-pin",
-            "calendar",
-            "clock",
-            "users",
-            "heart",
-            "star",
-            "zap",
-            "cpu",
-            "database",
-            "server",
-            "cloud",
-            "lock",
-            "mail",
-            "message",
-            "phone",
-            "camera",
-            "music",
-            "film",
-            "plane",
-            "car",
-            "home",
-            "shopping-cart",
-            "gift",
-            "coffee",
-            "utensils",
-            "leaf",
-            "sun",
-            "wrench",
-            "settings",
-            "search",
-            "file-text",
-            "flag",
-            "target",
-            "trophy",
-            "sparkles",
-            "package",
-            "smartphone",
-            "monitor",
-            "building",
-            "scale",
-            "stethoscope",
-            "dumbbell",
-            "newspaper",
-            "link",
-            "check",
-            "alert"
-          ]
+          "type": "icon"
         },
         {
           "name": "subtitle",
@@ -112,7 +113,8 @@
     },
     {
       "name": "Stack",
-      "description": "Lays its children out vertically. Layout only; most blocks need none.",
+      "description": "Lays its children out vertically. Layout only.",
+      "content": "children",
       "params": [
         {
           "name": "children",
@@ -134,6 +136,7 @@
     {
       "name": "Row",
       "description": "Lays its children out side by side, wrapping on narrow screens: a few Badges, a few short items. Not for paragraphs side by side.",
+      "content": "children",
       "params": [
         {
           "name": "children",
@@ -155,6 +158,7 @@
     {
       "name": "Grid",
       "description": "Lays its children out in equal columns, one column on narrow screens: peers of one kind, such as Stats or topic Cards. Not for prose, nor for things of different kinds.",
+      "content": "children",
       "params": [
         {
           "name": "children",
@@ -171,8 +175,99 @@
       ]
     },
     {
+      "name": "Box",
+      "description": "The general container, for a layout no other component gives: children in a row or a column, with alignment, padding and a surface. Compose these when Card, Grid or Stack do not fit what the answer needs. width is a share (\"40%\") or a size in pixels; grow takes the room that is left.",
+      "content": "children",
+      "params": [
+        {
+          "name": "children",
+          "type": "nodes"
+        },
+        {
+          "name": "direction",
+          "type": "enum",
+          "values": [
+            "row",
+            "column"
+          ],
+          "default": "column"
+        },
+        {
+          "name": "gap",
+          "type": "enum",
+          "values": [
+            "none",
+            "xs",
+            "sm",
+            "md",
+            "lg"
+          ],
+          "default": "sm"
+        },
+        {
+          "name": "align",
+          "type": "enum",
+          "values": [
+            "start",
+            "center",
+            "end",
+            "stretch"
+          ],
+          "default": "stretch"
+        },
+        {
+          "name": "justify",
+          "type": "enum",
+          "values": [
+            "start",
+            "center",
+            "end",
+            "between"
+          ],
+          "default": "start"
+        },
+        {
+          "name": "wrap",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "name": "padding",
+          "type": "enum",
+          "values": [
+            "none",
+            "sm",
+            "md",
+            "lg"
+          ],
+          "default": "none"
+        },
+        {
+          "name": "surface",
+          "type": "enum",
+          "values": [
+            "none",
+            "muted",
+            "card",
+            "outline"
+          ],
+          "default": "none"
+        },
+        {
+          "name": "width",
+          "type": "string"
+        },
+        {
+          "name": "grow",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
+    {
       "name": "Heading",
-      "description": "A heading inside a block that has several parts. Not for the answer's own sections: those are Markdown headings outside any block.",
+      "description": "A heading inside an interface that has several parts. Not for the answer's own sections: those are Markdown headings.",
+      "content": "text",
       "params": [
         {
           "name": "text",
@@ -190,18 +285,99 @@
     },
     {
       "name": "Text",
-      "description": "A paragraph of Markdown inside a Card, Tab or Details. Outside them, write ordinary Markdown in the answer instead.",
+      "description": "Markdown among other components, or text with values from the script in it: <Text>That is **{total} g** of flour.</Text>. size, weight and tone are for a figure or a label that leads a layout; leave them out for ordinary text. A paragraph with no values in it, outside any component, is plain Markdown instead.",
+      "content": "text",
       "params": [
         {
           "name": "text",
           "type": "markdown",
           "required": true
+        },
+        {
+          "name": "size",
+          "type": "enum",
+          "values": [
+            "sm",
+            "md",
+            "lg",
+            "xl",
+            "2xl"
+          ],
+          "default": "md"
+        },
+        {
+          "name": "weight",
+          "type": "enum",
+          "values": [
+            "regular",
+            "medium",
+            "bold"
+          ],
+          "default": "regular"
+        },
+        {
+          "name": "tone",
+          "type": "enum",
+          "values": [
+            "default",
+            "muted",
+            "info",
+            "success",
+            "warning",
+            "danger"
+          ],
+          "default": "default"
+        },
+        {
+          "name": "align",
+          "type": "enum",
+          "values": [
+            "start",
+            "center",
+            "end"
+          ],
+          "default": "start"
+        }
+      ]
+    },
+    {
+      "name": "Icon",
+      "description": "One icon, beside a label or a figure in a layout of your own.",
+      "params": [
+        {
+          "name": "name",
+          "type": "icon",
+          "required": true
+        },
+        {
+          "name": "size",
+          "type": "enum",
+          "values": [
+            "sm",
+            "md",
+            "lg"
+          ],
+          "default": "md"
+        },
+        {
+          "name": "tone",
+          "type": "enum",
+          "values": [
+            "default",
+            "muted",
+            "info",
+            "success",
+            "warning",
+            "danger"
+          ],
+          "default": "default"
         }
       ]
     },
     {
       "name": "Callout",
       "description": "The one thing the reader must not miss: a warning before something irreversible or risky, a safety caveat, a hard deadline. Not for a summary, a conclusion, a tip the prose already gives, or to make an ordinary sentence look important. Most answers need none, few more than one; warning and danger are for real risk.",
+      "content": "text",
       "params": [
         {
           "name": "text",
@@ -291,7 +467,8 @@
     },
     {
       "name": "Chart",
-      "description": "A chart, when the shape of the numbers matters: line or area for a trend over time, bar to compare amounts across categories, donut or pie for shares of a whole (six slices at most). Needs at least three values; two or three numbers are compared better in a sentence. Use real figures from the conversation or your sources and never invent data; if illustrative figures are asked for, say so in caption. labels are the x-axis categories (or the slices); each Series is one line or one set of bars with a value per label. A donut or pie uses the first Series only.",
+      "description": "A chart, when the shape of the numbers matters: line or area for a trend over time, bar to compare amounts across categories, donut or pie for shares of a whole (six slices at most). Needs at least three values; two or three numbers are compared better in a sentence. Use real figures from the conversation or your sources and never invent data; if illustrative figures are asked for, say so in caption. labels are the x-axis categories (or the slices); each <Series> inside is one line or one set of bars with a value per label. A donut or pie uses the first Series only.",
+      "content": "series",
       "params": [
         {
           "name": "kind",
@@ -361,7 +538,8 @@
     },
     {
       "name": "Steps",
-      "description": "A procedure the reader follows in order, or a plan whose progress is tracked: three or more steps where order matters. Not for unordered tips (a Markdown list), nor for two trivial steps. Its items are Step components. For a hands-on procedure where seeing a step helps - cleaning a keyboard, tying a knot - give every Step an image: each step's picture then sits beside its title and detail and the numbers are left out, so begin each title with its step (\"Step 1: ...\", \"第一步：...\"). Give every Step an image or none.",
+      "description": "A procedure the reader follows in order, or a plan whose progress is tracked: three or more steps where order matters. Not for unordered tips (a Markdown list), nor for two trivial steps. Holds <Step>s. For a hands-on procedure where seeing a step helps - cleaning a keyboard, tying a knot - give every Step an image: each step's picture then sits beside its title and detail and the numbers are left out, so begin each title with its step (\"Step 1: ...\", \"第一步：...\"). Give every Step an image or none.",
+      "content": "items",
       "params": [
         {
           "name": "items",
@@ -376,6 +554,7 @@
     {
       "name": "Step",
       "description": "One step of a Steps list. Give status only for a plan whose progress is being tracked; leave it out for an ordinary procedure. image is a picture of the step, as the Pictures rules below say.",
+      "content": "detail",
       "params": [
         {
           "name": "title",
@@ -403,7 +582,8 @@
     },
     {
       "name": "Timeline",
-      "description": "Dated events where when they happen matters: a history, a release schedule, an itinerary across days. Not for a procedure (Steps) or for undated items. Its items are Event components.",
+      "description": "Dated events where when they happen matters: a history, a release schedule, an itinerary across days. Not for a procedure (Steps) or for undated items. Holds <Event>s.",
+      "content": "items",
       "params": [
         {
           "name": "items",
@@ -418,6 +598,7 @@
     {
       "name": "Event",
       "description": "One entry of a Timeline.",
+      "content": "detail",
       "params": [
         {
           "name": "time",
@@ -448,7 +629,8 @@
     },
     {
       "name": "Tabs",
-      "description": "Two to five parallel views of one subject, each substantial, of which the reader wants one at a time: instructions per platform (macOS, Windows, Linux), code per language, a product's overview, performance and security. Not for hiding what the reader needs to see together, nor for short content. Its items are Tab components.",
+      "description": "Two to five parallel views of one subject, each substantial, of which the reader wants one at a time: instructions per platform (macOS, Windows, Linux), code per language, a product's overview, performance and security. Not for hiding what the reader needs to see together, nor for short content. Holds <Tab>s.",
+      "content": "items",
       "params": [
         {
           "name": "items",
@@ -463,6 +645,7 @@
     {
       "name": "Tab",
       "description": "One tab of Tabs: a short label and what it shows.",
+      "content": "children",
       "params": [
         {
           "name": "label",
@@ -479,6 +662,7 @@
     {
       "name": "Details",
       "description": "Supporting material most readers can skip, folded behind its title until opened: a long derivation, the full list, the fine print. Not for the answer itself or anything the reader needs.",
+      "content": "children",
       "params": [
         {
           "name": "title",
@@ -495,6 +679,7 @@
     {
       "name": "Badge",
       "description": "A short coloured status label - Done, In progress, Failed, Beta, Recommended - where the status is information. Several sit in a Row. Not for decoration or emphasis, and a status word in a sentence needs none.",
+      "content": "text",
       "params": [
         {
           "name": "text",
@@ -517,7 +702,8 @@
     },
     {
       "name": "Checklist",
-      "description": "Items the reader will tick off themselves: a packing list, a pre-launch checklist, with its progress. Not for a plan you are reporting on (Steps with status) or ordinary bullet points. Its items are Check components.",
+      "description": "Items the reader will tick off themselves: a packing list, a pre-launch checklist, with its progress. Not for a plan you are reporting on (Steps with status) or ordinary bullet points. Holds <Check>s.",
+      "content": "items",
       "params": [
         {
           "name": "items",
@@ -536,6 +722,7 @@
     {
       "name": "Check",
       "description": "One item of a Checklist.",
+      "content": "text",
       "params": [
         {
           "name": "text",
@@ -550,8 +737,227 @@
       ]
     },
     {
+      "name": "Button",
+      "description": "A button that changes what is shown, or asks for more: <Button onClick={() => setStep(step + 1)}>Next</Button>. Its text is a short verb phrase. One primary button at most; the others are secondary.",
+      "content": "label",
+      "params": [
+        {
+          "name": "label",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "onClick",
+          "type": "action",
+          "required": true
+        },
+        {
+          "name": "variant",
+          "type": "enum",
+          "values": [
+            "primary",
+            "secondary"
+          ],
+          "default": "secondary"
+        },
+        {
+          "name": "icon",
+          "type": "icon"
+        },
+        {
+          "name": "disabled",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "Slider",
+      "description": "A number the reader drags through a range, to watch what depends on it change. onChange receives the number. unit follows the value shown.",
+      "params": [
+        {
+          "name": "value",
+          "type": "number",
+          "required": true
+        },
+        {
+          "name": "onChange",
+          "type": "action",
+          "required": true
+        },
+        {
+          "name": "label",
+          "type": "string"
+        },
+        {
+          "name": "min",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "name": "max",
+          "type": "number",
+          "default": 100
+        },
+        {
+          "name": "step",
+          "type": "number",
+          "default": 1
+        },
+        {
+          "name": "unit",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "NumberInput",
+      "description": "A number the reader types or steps: an amount, a price, a count. onChange receives the number.",
+      "params": [
+        {
+          "name": "value",
+          "type": "number",
+          "required": true
+        },
+        {
+          "name": "onChange",
+          "type": "action",
+          "required": true
+        },
+        {
+          "name": "label",
+          "type": "string"
+        },
+        {
+          "name": "min",
+          "type": "number"
+        },
+        {
+          "name": "max",
+          "type": "number"
+        },
+        {
+          "name": "step",
+          "type": "number",
+          "default": 1
+        },
+        {
+          "name": "unit",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "TextInput",
+      "description": "Text the reader types. onChange receives the text.",
+      "params": [
+        {
+          "name": "value",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "onChange",
+          "type": "action",
+          "required": true
+        },
+        {
+          "name": "label",
+          "type": "string"
+        },
+        {
+          "name": "placeholder",
+          "type": "string"
+        },
+        {
+          "name": "multiline",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "Select",
+      "description": "One of several options. onChange receives the chosen value. options are plain values, or { value, label } objects.",
+      "params": [
+        {
+          "name": "value",
+          "type": "scalar",
+          "required": true
+        },
+        {
+          "name": "onChange",
+          "type": "action",
+          "required": true
+        },
+        {
+          "name": "options",
+          "type": "options",
+          "required": true
+        },
+        {
+          "name": "label",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "Switch",
+      "description": "Something on or off. onChange receives true or false.",
+      "params": [
+        {
+          "name": "checked",
+          "type": "boolean",
+          "required": true
+        },
+        {
+          "name": "onChange",
+          "type": "action",
+          "required": true
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "Progress",
+      "description": "How much of a whole is done or used, as a bar.",
+      "params": [
+        {
+          "name": "value",
+          "type": "number",
+          "required": true
+        },
+        {
+          "name": "max",
+          "type": "number",
+          "default": 100
+        },
+        {
+          "name": "label",
+          "type": "string"
+        },
+        {
+          "name": "tone",
+          "type": "enum",
+          "values": [
+            "default",
+            "info",
+            "success",
+            "warning",
+            "danger"
+          ],
+          "default": "default"
+        }
+      ]
+    },
+    {
       "name": "Choices",
-      "description": "A few directions the conversation could take next, offered at the end of an answer for the reader to pick one - which of several stories to go into, which of several approaches to work out - when each leads to a different answer worth having. Not for yes or no, not after an answer that is complete, not out of habit at the end of every answer, and never alongside the same question asked in prose. Picking one sends that Choice's message as the reader's next message. Its items are two to four Choice components. action is the button's label, a short verb phrase in the reader's language; left out, it says Send.",
+      "description": "A few directions the conversation could take next, offered at the end of an answer for the reader to pick one - which of several stories to go into, which of several approaches to work out - when each leads to a different answer worth having. Not for yes or no, not after an answer that is complete, not out of habit at the end of every answer, and never alongside the same question asked in prose. Picking one sends that Choice's message as the reader's next message. Holds two to four <Choice>s. action is the button's label, a short verb phrase in the reader's language; left out, it says Send.",
+      "content": "items",
       "params": [
         {
           "name": "question",
@@ -575,6 +981,7 @@
     {
       "name": "Choice",
       "description": "One option of Choices. label is what the reader sees, a few words; message is what is sent for them when they pick it, written as they would ask it themselves: complete and specific, in their language, understandable without the label.",
+      "content": "label",
       "params": [
         {
           "name": "label",
@@ -628,6 +1035,7 @@
     {
       "name": "Media",
       "description": "Things introduced beside their pictures: the picture on the left, a title and a sentence or two on the right, as products, places or dishes are presented. Several in a Stack, one per row. Not when the pictures add nothing (write a list). image is a picture as the Pictures rules below say.",
+      "content": "detail",
       "params": [
         {
           "name": "title",
@@ -651,7 +1059,8 @@
     },
     {
       "name": "Gallery",
-      "description": "Two to six pictures of the same kind in a grid: views of a place, examples of a style, screenshots to compare. Not when one picture says it. Its items are Image components.",
+      "description": "Two to six pictures of the same kind in a grid: views of a place, examples of a style, screenshots to compare. Not when one picture says it. Holds <Image>s.",
+      "content": "items",
       "params": [
         {
           "name": "items",
@@ -672,7 +1081,8 @@
     },
     {
       "name": "Carousel",
-      "description": "Three to eight options to browse where a picture helps choose: products, hotels, destinations, articles. Give each Card an image, a title and a subtitle. Not for options without pictures (a Grid of Cards or a list). Its items are Card components.",
+      "description": "Three to eight options to browse where a picture helps choose: products, hotels, destinations, articles. Give each Card an image, a title and a subtitle. Not for options without pictures (a Grid of Cards or a list). Holds <Card>s.",
+      "content": "items",
       "params": [
         {
           "name": "items",
@@ -687,6 +1097,7 @@
     {
       "name": "Article",
       "description": "One news story or article you read: its headline, a two- or three-sentence summary in your words, the page it is from. Several in a Stack make a news digest. Not for citing a source within ordinary prose (a link does that). image, when given, is a picture as the Pictures rules below say.",
+      "content": "summary",
       "params": [
         {
           "name": "title",
@@ -718,8 +1129,615 @@
     },
     {
       "name": "Divider",
-      "description": "A horizontal rule between unrelated parts of a block. Rarely needed.",
+      "description": "A horizontal rule between unrelated parts of an interface. Rarely needed.",
       "params": []
+    },
+    {
+      "name": "svg",
+      "description": "A drawing, when a picture of the idea explains it better than words: how parts fit together, a geometry, a process, a cross-section, forces, a small simulation driven by a Slider. Inside go g, line, rect, circle, ellipse, path, polyline, polygon and text, with SVG's own attributes. Make viewBox about 400 wide, draw to its edges and keep fontSize at 13 or more, so labels read on a phone. For colours use the theme's names, which work in light and dark: text, muted, line, surface, background, info, success, warning, danger, and series1 to series6 for things to tell apart. Leave room between labels: nothing measures them for you. label says what the drawing shows, for readers who cannot see it. Not for charts of data (Chart).",
+      "content": "children",
+      "params": [
+        {
+          "name": "viewBox",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "children",
+          "type": "nodes",
+          "of": [
+            "g",
+            "line",
+            "rect",
+            "circle",
+            "ellipse",
+            "path",
+            "polyline",
+            "polygon",
+            "text"
+          ],
+          "required": true
+        },
+        {
+          "name": "caption",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "g",
+      "description": "svg's <g>.",
+      "content": "children",
+      "hidden": true,
+      "params": [
+        {
+          "name": "children",
+          "type": "nodes",
+          "of": [
+            "g",
+            "line",
+            "rect",
+            "circle",
+            "ellipse",
+            "path",
+            "polyline",
+            "polygon",
+            "text"
+          ],
+          "required": true
+        },
+        {
+          "name": "fill",
+          "type": "string"
+        },
+        {
+          "name": "stroke",
+          "type": "string"
+        },
+        {
+          "name": "strokeWidth",
+          "type": "string"
+        },
+        {
+          "name": "strokeDasharray",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinecap",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinejoin",
+          "type": "string"
+        },
+        {
+          "name": "opacity",
+          "type": "string"
+        },
+        {
+          "name": "fillOpacity",
+          "type": "string"
+        },
+        {
+          "name": "strokeOpacity",
+          "type": "string"
+        },
+        {
+          "name": "transform",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "line",
+      "description": "svg's <line>.",
+      "hidden": true,
+      "params": [
+        {
+          "name": "x1",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "y1",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "x2",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "y2",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "fill",
+          "type": "string"
+        },
+        {
+          "name": "stroke",
+          "type": "string"
+        },
+        {
+          "name": "strokeWidth",
+          "type": "string"
+        },
+        {
+          "name": "strokeDasharray",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinecap",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinejoin",
+          "type": "string"
+        },
+        {
+          "name": "opacity",
+          "type": "string"
+        },
+        {
+          "name": "fillOpacity",
+          "type": "string"
+        },
+        {
+          "name": "strokeOpacity",
+          "type": "string"
+        },
+        {
+          "name": "transform",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "rect",
+      "description": "svg's <rect>.",
+      "hidden": true,
+      "params": [
+        {
+          "name": "width",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "height",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "x",
+          "type": "string"
+        },
+        {
+          "name": "y",
+          "type": "string"
+        },
+        {
+          "name": "rx",
+          "type": "string"
+        },
+        {
+          "name": "fill",
+          "type": "string"
+        },
+        {
+          "name": "stroke",
+          "type": "string"
+        },
+        {
+          "name": "strokeWidth",
+          "type": "string"
+        },
+        {
+          "name": "strokeDasharray",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinecap",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinejoin",
+          "type": "string"
+        },
+        {
+          "name": "opacity",
+          "type": "string"
+        },
+        {
+          "name": "fillOpacity",
+          "type": "string"
+        },
+        {
+          "name": "strokeOpacity",
+          "type": "string"
+        },
+        {
+          "name": "transform",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "circle",
+      "description": "svg's <circle>.",
+      "hidden": true,
+      "params": [
+        {
+          "name": "r",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "cx",
+          "type": "string"
+        },
+        {
+          "name": "cy",
+          "type": "string"
+        },
+        {
+          "name": "fill",
+          "type": "string"
+        },
+        {
+          "name": "stroke",
+          "type": "string"
+        },
+        {
+          "name": "strokeWidth",
+          "type": "string"
+        },
+        {
+          "name": "strokeDasharray",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinecap",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinejoin",
+          "type": "string"
+        },
+        {
+          "name": "opacity",
+          "type": "string"
+        },
+        {
+          "name": "fillOpacity",
+          "type": "string"
+        },
+        {
+          "name": "strokeOpacity",
+          "type": "string"
+        },
+        {
+          "name": "transform",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "ellipse",
+      "description": "svg's <ellipse>.",
+      "hidden": true,
+      "params": [
+        {
+          "name": "rx",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "ry",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "cx",
+          "type": "string"
+        },
+        {
+          "name": "cy",
+          "type": "string"
+        },
+        {
+          "name": "fill",
+          "type": "string"
+        },
+        {
+          "name": "stroke",
+          "type": "string"
+        },
+        {
+          "name": "strokeWidth",
+          "type": "string"
+        },
+        {
+          "name": "strokeDasharray",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinecap",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinejoin",
+          "type": "string"
+        },
+        {
+          "name": "opacity",
+          "type": "string"
+        },
+        {
+          "name": "fillOpacity",
+          "type": "string"
+        },
+        {
+          "name": "strokeOpacity",
+          "type": "string"
+        },
+        {
+          "name": "transform",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "path",
+      "description": "svg's <path>.",
+      "hidden": true,
+      "params": [
+        {
+          "name": "d",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "fill",
+          "type": "string"
+        },
+        {
+          "name": "stroke",
+          "type": "string"
+        },
+        {
+          "name": "strokeWidth",
+          "type": "string"
+        },
+        {
+          "name": "strokeDasharray",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinecap",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinejoin",
+          "type": "string"
+        },
+        {
+          "name": "opacity",
+          "type": "string"
+        },
+        {
+          "name": "fillOpacity",
+          "type": "string"
+        },
+        {
+          "name": "strokeOpacity",
+          "type": "string"
+        },
+        {
+          "name": "transform",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "polyline",
+      "description": "svg's <polyline>.",
+      "hidden": true,
+      "params": [
+        {
+          "name": "points",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "fill",
+          "type": "string"
+        },
+        {
+          "name": "stroke",
+          "type": "string"
+        },
+        {
+          "name": "strokeWidth",
+          "type": "string"
+        },
+        {
+          "name": "strokeDasharray",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinecap",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinejoin",
+          "type": "string"
+        },
+        {
+          "name": "opacity",
+          "type": "string"
+        },
+        {
+          "name": "fillOpacity",
+          "type": "string"
+        },
+        {
+          "name": "strokeOpacity",
+          "type": "string"
+        },
+        {
+          "name": "transform",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "polygon",
+      "description": "svg's <polygon>.",
+      "hidden": true,
+      "params": [
+        {
+          "name": "points",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "fill",
+          "type": "string"
+        },
+        {
+          "name": "stroke",
+          "type": "string"
+        },
+        {
+          "name": "strokeWidth",
+          "type": "string"
+        },
+        {
+          "name": "strokeDasharray",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinecap",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinejoin",
+          "type": "string"
+        },
+        {
+          "name": "opacity",
+          "type": "string"
+        },
+        {
+          "name": "fillOpacity",
+          "type": "string"
+        },
+        {
+          "name": "strokeOpacity",
+          "type": "string"
+        },
+        {
+          "name": "transform",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "text",
+      "description": "svg's <text>.",
+      "content": "text",
+      "hidden": true,
+      "params": [
+        {
+          "name": "text",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "x",
+          "type": "string"
+        },
+        {
+          "name": "y",
+          "type": "string"
+        },
+        {
+          "name": "textAnchor",
+          "type": "enum",
+          "values": [
+            "start",
+            "middle",
+            "end"
+          ],
+          "default": "start"
+        },
+        {
+          "name": "fontSize",
+          "type": "string",
+          "default": "14"
+        },
+        {
+          "name": "fontWeight",
+          "type": "enum",
+          "values": [
+            "400",
+            "500",
+            "600",
+            "700",
+            "normal",
+            "bold"
+          ],
+          "default": "400"
+        },
+        {
+          "name": "fill",
+          "type": "string"
+        },
+        {
+          "name": "stroke",
+          "type": "string"
+        },
+        {
+          "name": "strokeWidth",
+          "type": "string"
+        },
+        {
+          "name": "strokeDasharray",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinecap",
+          "type": "string"
+        },
+        {
+          "name": "strokeLinejoin",
+          "type": "string"
+        },
+        {
+          "name": "opacity",
+          "type": "string"
+        },
+        {
+          "name": "fillOpacity",
+          "type": "string"
+        },
+        {
+          "name": "strokeOpacity",
+          "type": "string"
+        },
+        {
+          "name": "transform",
+          "type": "string"
+        }
+      ]
     }
   ],
   "pictures": {

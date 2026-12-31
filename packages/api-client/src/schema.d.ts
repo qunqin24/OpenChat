@@ -6015,8 +6015,8 @@ export interface components {
              */
             taskModel: string;
             /**
-             * @description Whether models are taught to answer with interface components
-             *     (`openchat-ui` blocks). Off by default: the catalogue adds a few
+             * @description Whether models are taught to build an interface into an answer
+             *     (Markdown with JSX and a script). Off by default: the catalogue adds a few
              *     thousand tokens to every request's system prompt.
              */
             generativeUi: boolean;

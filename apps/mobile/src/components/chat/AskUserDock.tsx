@@ -1,11 +1,12 @@
 import { Check, X } from 'lucide-react-native'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 
 import type { AskAnswer, AskQuestion } from '@openchat/chat-core/ask-user'
 
 import { Button } from '@/components/Button'
+import { TextInput } from '@/components/TextInput'
 import { useColors } from '@/theme'
 
 interface Props {

@@ -4,7 +4,7 @@ import type { TFunction } from 'i18next'
 import { X } from 'lucide-react-native'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
@@ -16,6 +16,7 @@ import { useChatModels } from '@/hooks/models'
 import { useCreateTask, useUpdateTask } from '@/hooks/tasks'
 import { lowerKeyboardOr } from '@/lib/back'
 import { toast } from '@/lib/toast'
+import { TextInput } from '@/components/TextInput'
 import { useColors } from '@/theme'
 
 const pad = (n: number) => String(n).padStart(2, '0')

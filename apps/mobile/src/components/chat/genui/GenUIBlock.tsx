@@ -16,9 +16,12 @@ import { resolveBlock, type Cell, type UINode } from '@openchat/chat-core/genui/
 import { isHttpUrl, siteName } from '@openchat/chat-core/urls'
 
 import { useColors, type Colors } from '@/theme'
-import { Markdown } from '../Markdown'
+import { Button } from '@/components/Button'
+import { Markdown, StyledMarkdown } from '../Markdown'
 import { Pulse } from '../Pulse'
 import { Chart, type ChartSeries } from './Chart'
+import { NumberControl, ProgressBar, SelectControl, SliderControl, SwitchControl, TextControl } from './controls'
+import { Drawing } from './Drawing'
 import { Picture, usePicture, useViewer, type ShownPicture } from './pictures'
 
 /**
@@ -40,19 +43,32 @@ const Env = createContext<{ colors: Colors; zoom: (picture: ShownPicture, title:
 const useEnv = () => useContext(Env)!
 
 /**
- * One `openchat-ui` block, drawn natively (the web's genui/GenUIBlock.tsx).
+ * One `openchat-ui` block - the language answers used before they were written
+ * in JSX - drawn natively (the web's genui/GenUIBlock.tsx).
  * Parsed and resolved again on every change; keys come from declaration
  * paths, so what is already drawn keeps its elements as the block grows.
  */
 export function GenUIBlock({ source, complete }: { source: string; complete: boolean }) {
+  const nodes = useMemo(() => {
+    const { root } = resolveBlock(parseBlock(source, complete), complete)
+    return root ? [root] : null
+  }, [source, complete])
+  return <InterfaceNodes nodes={nodes} source={source} complete={complete} />
+}
+
+/**
+ * An element of an answer, as the checked components it comes to. `nodes` is
+ * null when it cannot be drawn: not yet, or because it failed. None at all is
+ * an element that has nothing to show for now.
+ */
+export function InterfaceNodes({ nodes: drawn, source, complete }: { nodes: UINode[] | null; source: string; complete: boolean }) {
   const { t } = useTranslation()
   const colors = useColors()
   const { viewer, show } = useViewer()
   const [raw, setRaw] = useState(false)
-  const resolved = useMemo(() => resolveBlock(parseBlock(source, complete), complete), [source, complete])
   const env = useMemo(() => ({ colors, zoom: show }), [colors, show])
 
-  if (!resolved.root) {
+  if (!drawn || (drawn.length === 0 && !complete)) {
     if (!complete) {
       return (
         <View style={[styles.pending, { backgroundColor: colors.bubble }]} accessibilityLabel={t('chat.genui.loading')}>
@@ -71,10 +87,11 @@ export function GenUIBlock({ source, complete }: { source: string; complete: boo
       </View>
     )
   }
+  if (drawn.length === 0) return null
   return (
     <Env.Provider value={env}>
       <BlockComplete.Provider value={complete}>
-        <View style={styles.block}>{render(resolved.root)}</View>
+        <View style={styles.block}>{drawn.map(render)}</View>
         {viewer}
       </BlockComplete.Provider>
     </Env.Provider>
@@ -119,14 +136,24 @@ const ASPECTS: Record<string, number> = { landscape: 4 / 3, square: 1, portrait:
 const renderers: Record<string, (props: Props) => ReactNode> = {
   Card: (p) => <CardBlock {...p} />,
   Stack: (p) => <View style={{ gap: GAPS[str(p.gap)] ?? 12 }}>{children(p.children)}</View>,
-  Row: (p) => (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: GAPS[str(p.gap)] ?? 12 }}>
-      {children(p.children)}
-    </ScrollView>
-  ),
-  Grid: (p) => <GridBlock columns={Math.min(Number(p.columns) || 2, 2)}>{children(p.children)}</GridBlock>,
+  Row: (p) => <RowBlock gap={GAPS[str(p.gap)] ?? 12} items={nodes(p.children)} />,
+  // As the web on a narrow screen: one column, except figures, which are short and go two abreast.
+  Grid: (p) => {
+    const figures = nodes(p.children).every((n) => n.component === 'Stat')
+    return <GridBlock columns={figures ? Math.min(Number(p.columns) || 2, 2) : 1}>{children(p.children)}</GridBlock>
+  },
   Heading: (p) => <HeadingBlock text={str(p.text)} level={Number(p.level) || 2} />,
-  Text: (p) => <Markdown text={str(p.text)} />,
+  Box: (p) => <BoxBlock {...p} />,
+  Text: (p) => <WordsBlock {...p} />,
+  Icon: (p) => <IconBlock name={str(p.name)} size={str(p.size)} tone={str(p.tone)} />,
+  Button: (p) => <ButtonBlock {...p} />,
+  Slider: (p) => <SliderControl {...p} />,
+  NumberInput: (p) => <NumberControl {...p} />,
+  TextInput: (p) => <TextControl {...p} />,
+  Select: (p) => <SelectControl {...p} />,
+  Switch: (p) => <SwitchControl {...p} />,
+  Progress: (p) => <ProgressBar {...p} />,
+  svg: (p) => <Drawing viewBox={str(p.viewBox)} label={str(p.label)} caption={str(p.caption)} nodes={nodes(p.children)} />,
   Callout: (p) => <CalloutBlock tone={str(p.tone) || 'info'} title={str(p.title)} text={str(p.text)} />,
   Stat: (p) => <StatBlock {...p} />,
   Table: (p) => <TableBlock columns={(p.columns as string[] | undefined) ?? []} rows={(p.rows as Cell[][] | undefined) ?? []} caption={str(p.caption)} />,
@@ -175,6 +202,137 @@ function open(link: string) {
   if (isHttpUrl(link)) void Linking.openURL(link)
 }
 
+/** What has no width of its own, and takes the room a row or a column leaves. */
+const STRETCHY = new Set(['Slider', 'NumberInput', 'TextInput', 'Select', 'Progress', 'svg', 'Chart', 'Card', 'Stat', 'Image'])
+/** Labels and controls that keep their own width in a row. */
+const OWN_WIDTH = new Set(['Badge', 'Button', 'Icon'])
+
+/** Side by side, wrapping where the screen has no more room (the web's Row). */
+function RowBlock({ gap, items }: { gap: number; items: UINode[] }) {
+  const badges = items.some((n) => n.component === 'Badge')
+  return (
+    <View style={[styles.wrapRow, { gap }, badges && styles.centered]}>
+      {items.map((n) => (
+        <View key={n.key} style={OWN_WIDTH.has(n.component) ? styles.own : styles.share}>
+          {render(n)}
+        </View>
+      ))}
+    </View>
+  )
+}
+
+const FLEX = { start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'stretch' } as const
+const BOX_GAPS: Record<string, number> = { none: 0, xs: 4, sm: 8, md: 12, lg: 20 }
+const BOX_PADDING: Record<string, number> = { none: 0, sm: 10, md: 16, lg: 22 }
+
+/**
+ * The general container. A row's children shrink to fit it, and a row of
+ * several controls wraps: a phone has no room for them side by side.
+ */
+function BoxBlock(p: Props) {
+  const { colors } = useEnv()
+  const row = str(p.direction) === 'row'
+  const surface = str(p.surface)
+  const items = nodes(p.children)
+  const controls = items.filter((n) => STRETCHY.has(n.component) || n.component === 'Button').length
+  const align = FLEX[str(p.align) as keyof typeof FLEX] ?? 'stretch'
+  const width = /^(\d{1,4}(?:\.\d+)?)(%|px)?$/.exec(str(p.width).trim())
+  const style: ViewStyle = {
+    flexDirection: row ? 'row' : 'column',
+    flexWrap: p.wrap === true || (row && controls > 1) ? 'wrap' : 'nowrap',
+    gap: BOX_GAPS[str(p.gap)] ?? 8,
+    alignItems: align,
+    justifyContent: str(p.justify) === 'between' ? 'space-between' : (FLEX[str(p.justify) as 'start'] ?? 'flex-start'),
+    padding: BOX_PADDING[str(p.padding)] || (surface && surface !== 'none' ? 12 : 0),
+    maxWidth: '100%',
+    flexShrink: 1,
+    ...(p.grow === true ? { flexGrow: 1 } : {}),
+    ...(width ? { width: width[2] === '%' ? `${Number(width[1])}%` : Number(width[1]) } : {}),
+    ...(surface && surface !== 'none' ? { borderRadius: 16 } : {}),
+    ...(surface === 'muted' ? { backgroundColor: colors.bubble } : {}),
+    ...(surface === 'card' || surface === 'outline' ? { borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line } : {}),
+    ...(surface === 'card' ? { backgroundColor: colors.card } : {}),
+  }
+  return (
+    <View style={style}>
+      {items.map((n) => {
+        // A Box sizes itself.
+        if (n.component === 'Box') return render(n)
+        const stretchy = STRETCHY.has(n.component)
+        if (row) {
+          return (
+            <View key={n.key} style={stretchy ? styles.stretchy : styles.own}>
+              {render(n)}
+            </View>
+          )
+        }
+        // In a column that does not stretch its children, what is measured
+        // to be drawn (a slider, a drawing) would come to no width at all.
+        return stretchy && align !== 'stretch' ? (
+          <View key={n.key} style={styles.full}>
+            {render(n)}
+          </View>
+        ) : (
+          render(n)
+        )
+      })}
+    </View>
+  )
+}
+
+const WORD_SIZES: Record<string, { fontSize: number; lineHeight: number }> = {
+  sm: { fontSize: 13, lineHeight: 19 },
+  md: { fontSize: 15, lineHeight: 23 },
+  lg: { fontSize: 18, lineHeight: 25 },
+  xl: { fontSize: 24, lineHeight: 31 },
+  '2xl': { fontSize: 32, lineHeight: 39 },
+}
+const WORD_WEIGHTS: Record<string, '400' | '500' | '600'> = { regular: '400', medium: '500', bold: '600' }
+
+function WordsBlock(p: Props) {
+  const { colors } = useEnv()
+  const size = str(p.size) || 'md'
+  const weight = str(p.weight) || 'regular'
+  const tone = str(p.tone) || 'default'
+  const align = str(p.align) || 'start'
+  if (size === 'md' && weight === 'regular' && tone === 'default' && align === 'start') return <Markdown text={str(p.text)} />
+  return (
+    <StyledMarkdown
+      text={str(p.text)}
+      style={[
+        WORD_SIZES[size],
+        { fontWeight: WORD_WEIGHTS[weight], color: tone === 'default' ? colors.text : toneColor(colors, tone), textAlign: align === 'center' ? 'center' : align === 'end' ? 'right' : 'left' },
+      ]}
+    />
+  )
+}
+
+function IconBlock({ name, size, tone }: { name: string; size: string; tone: string }) {
+  const { colors } = useEnv()
+  const Icon = CARD_ICONS[name]
+  return Icon ? <Icon size={size === 'sm' ? 15 : size === 'lg' ? 28 : 20} color={tone === 'default' ? colors.text : toneColor(colors, tone)} /> : null
+}
+
+/** One that sends a message is off when the page takes none: while an answer is written, and once the conversation has moved on. */
+function ButtonBlock(p: Props) {
+  const { colors } = useEnv()
+  const { pick } = useContext(ChoicesContext)
+  const Icon = CARD_ICONS[str(p.icon)]
+  const primary = str(p.variant) === 'primary'
+  return (
+    <View style={styles.button}>
+      <Button
+        compact
+        kind={primary ? 'primary' : 'secondary'}
+        label={str(p.label)}
+        icon={Icon ? <Icon size={16} color={primary ? colors.accentFg : colors.text} /> : undefined}
+        disabled={p.disabled === true || (p.sends === true && !pick)}
+        onPress={() => (p.onClick as () => void)()}
+      />
+    </View>
+  )
+}
+
 function CardBlock(p: Props) {
   const { colors } = useEnv()
   const Icon = CARD_ICONS[str(p.icon)]
@@ -200,7 +358,7 @@ function CardBlock(p: Props) {
             {str(p.title) ? <Text style={[styles.cardTitle, { color: colors.text }]}>{str(p.title)}</Text> : null}
             {str(p.subtitle) ? <Text style={[styles.small, { color: colors.text3 }]}>{str(p.subtitle)}</Text> : null}
           </View>
-          {badge ? render(badge) : null}
+          {badge ? <View>{render(badge)}</View> : null}
         </View>
       ) : null}
       {panel ? <View style={styles.stack}>{body}</View> : null}
@@ -259,7 +417,10 @@ function StatBlock(p: Props) {
   return (
     <View style={[styles.stat, { backgroundColor: colors.bubble }]}>
       <Text style={[styles.small, { color: colors.text3 }]}>{str(p.label)}</Text>
-      <Text style={[styles.statValue, { color: colors.text }]}>{str(p.value)}</Text>
+      {/* A figure is shrunk to its line rather than broken in the middle; words wrap. */}
+      <Text style={[styles.statValue, { color: colors.text }]} numberOfLines={/\d{3}/.test(str(p.value)) ? 1 : undefined} adjustsFontSizeToFit>
+        {str(p.value)}
+      </Text>
       {str(p.change) ? (
         <View style={styles.inline}>
           {Icon ? <Icon size={14} color={ink} /> : null}
@@ -635,8 +796,15 @@ const styles = StyleSheet.create({
   small: { fontSize: 13, lineHeight: 18 },
   stack: { gap: 12 },
   flex: { flex: 1 },
+  wrapRow: { flexDirection: 'row', flexWrap: 'wrap' },
+  centered: { alignItems: 'center' },
+  share: { flexGrow: 1, flexShrink: 1, flexBasis: 160, minWidth: 0 },
+  own: { flexShrink: 1, maxWidth: '100%' },
+  stretchy: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 130 },
+  full: { alignSelf: 'stretch' },
+  button: { alignSelf: 'flex-start' },
   inline: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  card: { borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, padding: 14, gap: 10, overflow: 'hidden' },
+  card: { borderRadius: 24, borderWidth: StyleSheet.hairlineWidth, padding: 18, gap: 10, overflow: 'hidden' },
   cardHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   cardTitle: { fontSize: 15, lineHeight: 21, fontWeight: '600' },
   grid: { flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -5 },
@@ -663,7 +831,7 @@ const styles = StyleSheet.create({
   event: { borderLeftWidth: 2, paddingLeft: 12, gap: 2 },
   tags: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   tag: { fontSize: 13, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, overflow: 'hidden' },
-  badge: { fontSize: 12, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10, borderWidth: 1, overflow: 'hidden' },
+  badge: { alignSelf: 'flex-start', fontSize: 12, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10, borderWidth: 1, overflow: 'hidden' },
   divider: { height: StyleSheet.hairlineWidth },
   tabs: { borderRadius: 12, padding: 3, gap: 2 },
   tab: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 9 },

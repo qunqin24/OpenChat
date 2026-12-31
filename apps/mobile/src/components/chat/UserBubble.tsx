@@ -3,11 +3,12 @@ import * as Clipboard from 'expo-clipboard'
 import { Check, Copy, Pencil } from 'lucide-react-native'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Pressable, StyleSheet, Text, View } from 'react-native'
 
 import { parseUserMessage, rewordUserMessage } from '@openchat/chat-core/user-message'
 
 import { Button } from '@/components/Button'
+import { TextInput } from '@/components/TextInput'
 import { useColors } from '@/theme'
 import { MessageAttachments } from './MessageAttachments'
 
@@ -127,8 +128,8 @@ export function UserBubble({ message, onEdit, refused, onEditStart }: Props) {
 
 const styles = StyleSheet.create({
   wrap: { alignItems: 'flex-end', gap: 4 },
-  bubble: { maxWidth: '85%', borderRadius: 20, paddingHorizontal: 16, paddingVertical: 10 },
-  text: { fontSize: 16, lineHeight: 24 },
+  bubble: { maxWidth: '82%', borderRadius: 22, paddingHorizontal: 16, paddingVertical: 10 },
+  text: { fontSize: 16, lineHeight: 25 },
   quote: { maxWidth: '85%', fontSize: 13, lineHeight: 19, borderLeftWidth: 2, paddingLeft: 8 },
   actions: { flexDirection: 'row', gap: 2 },
   action: { padding: 6 },

@@ -2,7 +2,7 @@ import * as ImagePicker from 'expo-image-picker'
 import { ChevronDown, ChevronUp, KeyRound } from 'lucide-react-native'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native'
 
 import { isAuthFieldError, type AuthErrorKey, type SessionUser } from '@openchat/chat-core/auth'
 import { MIN_PASSWORD_LENGTH, validateEmail, validateName } from '@openchat/chat-core/auth-validation'
@@ -27,6 +27,7 @@ import {
 import { useChatFeatures } from '@/hooks/models'
 import { useAuthOptions, useUser } from '@/lib/session'
 import { toast } from '@/lib/toast'
+import { TextInput } from '@/components/TextInput'
 import { useColors } from '@/theme'
 
 /**
@@ -271,7 +272,7 @@ function Passkeys() {
     <View style={styles.section}>
       <Group title={t('settings.account.passkeys.title')} note={t('settings.account.passkeys.desc')}>
         {items.map((passkey) => (
-          <Pressable key={passkey.id} onPress={() => act(passkey)} style={({ pressed }) => [styles.passkey, pressed && { backgroundColor: colors.field }]}>
+          <Pressable key={passkey.id} onPress={() => act(passkey)} style={({ pressed }) => [styles.passkey, pressed && { backgroundColor: colors.press }]}>
             <KeyRound size={18} color={colors.text2} />
             <View style={styles.passkeyText}>
               <Text style={[styles.passkeyName, { color: colors.text }]} numberOfLines={1}>
@@ -308,7 +309,7 @@ const styles = StyleSheet.create({
   link: { fontSize: 14, fontWeight: '500' },
   fields: { gap: 14 },
   section: { gap: 14 },
-  passkey: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 12 },
+  passkey: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingVertical: 12 },
   passkeyText: { flex: 1, gap: 2 },
   passkeyName: { fontSize: 15 },
   passkeyMeta: { fontSize: 12, lineHeight: 17 },

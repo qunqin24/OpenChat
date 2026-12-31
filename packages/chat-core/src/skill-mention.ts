@@ -38,12 +38,12 @@ export function parseSkills(content: string): { names: string[]; rest: string; r
 /**
  * The `/…` being typed at the caret, for the composer's list of skills: the
  * text after the / where it starts the box or follows a space, up to the
- * caret, and where the / is. Null when the caret is not in one - a path or a
+ * caret, and where the / is. A Chinese keyboard may give ／ for it. Null when the caret is not in one - a path or a
  * link (a/b, https://x) is not.
  */
 export function mentionAt(text: string, caret: number): { query: string; start: number } | null {
   const before = text.slice(0, caret)
-  const match = /(^|\s)\/([^\s/]*)$/.exec(before)
+  const match = /(^|\s)[/／]([^\s/／]*)$/.exec(before)
   if (!match) return null
   return { query: match[2]!.toLocaleLowerCase(), start: caret - match[2]!.length - 1 }
 }

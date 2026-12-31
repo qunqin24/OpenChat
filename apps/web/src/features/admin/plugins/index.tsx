@@ -36,7 +36,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/shadcn/ui/tabs'
 import { PluginSkills } from '@/features/admin/skills'
 import { Textarea } from '@/components/shadcn/ui/textarea'
-import { glyphColor } from '@/lib/plugin-icon'
+import { glyphColor } from '@openchat/chat-core/plugin-icon'
 import {
   useAdminPlugins,
   useDeletePlugin,

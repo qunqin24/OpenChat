@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { ModelIcon } from '@/components/model-icon'
 import { answersOf, ASK_USER, parseQuestions } from '@openchat/chat-core/ask-user'
 import { copyClipboard } from '@/lib/clipboard'
-import { turnText, type Turn } from '@openchat/chat-core/transcript'
+import { failedAttempt, turnText, type Turn } from '@openchat/chat-core/transcript'
 import { CopiedIcon, CopyIcon, EditIcon, RegenerateIcon } from './ActionIcons'
 import AskUserCard, { PreparingLine } from './AskUserCard'
 import ResearchPlanCard from './ResearchPlanCard'
@@ -541,8 +541,11 @@ export const AssistantTurn = memo(function AssistantTurn({
   // drawn: the launch line and the side panel already say how each stands.
   for (const [position, response] of turn.responses.entries()) {
     const arrived = Boolean(live?.fresh.includes(response.id))
-    entries.push(...renderParts(response.parts, `r${position}`, false, () => arrived, response.createdAt))
-    if (response.stopReason === 'error') {
+    const failed = failedAttempt(turn, position)
+    if (!failed.replaced) entries.push(...renderParts(response.parts, `r${position}`, false, () => arrived, response.createdAt))
+    if (failed.retried) {
+      // Tried again: not the reply's failure.
+    } else if (response.stopReason === 'error') {
       entries.push(
         <Notice key={`${response.id}:error`} tone="error">
           {errorText(t, response.errorCode)}

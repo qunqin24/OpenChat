@@ -249,6 +249,8 @@
       "checklist-progress": "{{done}}/{{total}} done",
       "previous": "Previous",
       "next": "Next",
+      "decrease": "Decrease",
+      "increase": "Increase",
       "choices-send": "Send"
     },
     "copy-table": "Copy table",
@@ -1006,7 +1008,7 @@
         "on": "Debug logging is on",
         "off": "Debug logging is off",
         "genui": "Intelligent UI",
-        "genui-hint": "Lets models lay out answers with cards, figures, tables and steps, for plans, comparisons and checklists. Adds about 2–3k tokens to every request.",
+        "genui-hint": "Lets models build an interface into an answer: cards, charts, drawings, and sliders and options that work out the result as people change them. Adds about 4–5k tokens to every request.",
         "genui-on": "Intelligent UI is on",
         "genui-off": "Intelligent UI is off",
         "ask-user": "Ask the user",
@@ -2807,6 +2809,55 @@
     }
   },
   "mobile": {
+    "voice": {
+      "denied-title": "No microphone permission",
+      "denied": "Allow the microphone under Permissions in the system settings, then record again.",
+      "open-settings": "Open settings",
+      "unsupported": "This device cannot record audio that can be transcribed."
+    },
+    "composer-skills": {
+      "hint": "Pick a skill for this message",
+      "search": "Search skills",
+      "empty": "No skills available yet",
+      "no-match": "No matching skills",
+      "close": "Close the skill list"
+    },
+    "ask-answer": {
+      "hint": "Long-press and drag to select the passage you want to ask about.",
+      "empty": "This answer has no text to quote.",
+      "quote": "Quote the selection",
+      "quoted": "From an answer",
+      "close": "Close"
+    },
+    "turn-navigator": {
+      "search": "Search questions",
+      "older": "Load earlier questions",
+      "failed": "Couldn't load. Tap to retry",
+      "empty": "No questions yet"
+    },
+    "file": {
+      "preview": "Preview",
+      "text": "Text",
+      "unsupported": "This kind of file can't be previewed here.",
+      "too-large": "This file is too large to preview here.",
+      "locked": "This file is password protected and can't be previewed here.",
+      "draw-failed": "This file couldn't be shown.",
+      "fetch-failed": "Couldn't read this file. Check your connection and try again.",
+      "open-with": "Open with another app",
+      "share": "Share",
+      "no-app": "No app can open it",
+      "copy-failed": "Too long to copy",
+      "columns-cut": "Only the first {{count}} columns are shown"
+    },
+    "editor": {
+      "toolbar": "Formatting",
+      "undo": "Undo",
+      "redo": "Redo"
+    },
+    "library": {"share": "Share or save", "open-chat": "Go to conversation"},
+    "plugins": {"uninstall-title": "Uninstall {{name}}?", "uninstall-body": "New conversations stop using it. You can install it again.", "browser-note": "Sign-in happens in your browser. Sign in to OpenChat there with the same account first, then come back here.", "open-web": "Open OpenChat in the browser", "not-connected": "Not connected yet. Finish signing in and come back, or authorize again.", "tool-counts": "{{read}} read-only tools, {{write}} that may change things"},
+    "skills": {"editor-hint": "name: lowercase letters, digits, hyphens. description: what it does and when to use it.", "actions": "Actions for {{name}}", "view": "View skill", "discard-title": "Discard changes?", "discard": "Discard", "keep-editing": "Keep editing", "replace-title": "Load this version?", "replace-body": "Your unsaved changes will be replaced.", "load": "Load", "remove-file-title": "Remove {{path}}?", "export-failed": "Could not export. Try again.", "import-results": "Import results"},
+    "done": "Done",
     "network": "Cannot reach the server. Check your connection and try again.",
     "retry": "Try again",
     "attach-photos": "Photos",
@@ -2842,6 +2893,7 @@
     "table": "Table",
     "table-size": "{{columns}} columns · {{rows}} rows",
     "copied": "Copied",
+    "picture-share": "Save or share",
     "search-found": "Found {{count}} pages",
     "search-results": "Search results",
     "browsed": "Read {{host}}"

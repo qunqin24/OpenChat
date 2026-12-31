@@ -13,6 +13,8 @@ import { useColors } from '@/theme'
  * Null where there is no such file.
  */
 const marks = new Map<string, Promise<string | null>>()
+/** Those that have come, drawn from the first frame: a reply taking another's place does not blink. */
+const come = new Map<string, string | null>()
 
 function fetchMark(file: string): Promise<string | null> {
   let mark = marks.get(file)
@@ -23,6 +25,7 @@ function fetchMark(file: string): Promise<string | null> {
       // there is given as `color` instead, from the theme.
       .then((svg) => svg?.replace(/<title>[\s\S]*?<\/title>|<style>[\s\S]*?<\/style>/g, '') ?? null)
       .catch(() => null)
+    void mark.then((svg) => come.set(file, svg))
     marks.set(file, mark)
   }
   return mark
@@ -47,19 +50,20 @@ export function ModelIcon({ providerId, family, name, size = 20 }: { providerId?
   const colors = useColors()
   const scheme = useColorScheme()
   const icon = resolveIcon(undefined, providerId || undefined, family || undefined, 'model')
-  const [drawn, setDrawn] = useState<{ icon: string; xml: string | null } | null>(null)
+  const file = icon && isInkIcon(icon) && scheme === 'dark' ? `${icon}.dark` : icon
+  const [drawn, setDrawn] = useState<{ file: string; xml: string | null } | null>(null)
   useEffect(() => {
-    if (!icon) return
+    if (!file || come.has(file)) return
     let current = true
-    void fetchMark(isInkIcon(icon) && scheme === 'dark' ? `${icon}.dark` : icon).then((xml) => {
-      if (current) setDrawn({ icon, xml })
+    void fetchMark(file).then((xml) => {
+      if (current) setDrawn({ file, xml })
     })
     return () => {
       current = false
     }
-  }, [icon, scheme])
+  }, [file])
 
-  const xml = drawn && drawn.icon === icon ? drawn.xml : undefined
+  const xml = file && come.has(file) ? come.get(file) : drawn?.file === file ? drawn?.xml : undefined
   if (icon && xml) {
     return <SvgXml xml={xml} width={size} height={size} color={isMonochrome(icon) || isInkIcon(icon) ? colors.text : undefined} />
   }

@@ -1,8 +1,8 @@
 import type { TraceRequest } from '@openchat/api-client'
 
 /**
- * The 轨迹 view (TraceView): an administrator's own conversation as the model
- * saw it, request by request. The server keeps each request as sent and what
+ * The 轨迹 view (the web's TraceView, the App's TraceScreen): an
+ * administrator's own conversation as the model saw it, request by request. The server keeps each request as sent and what
  * came back (api/traces.go) in llm's own encoding - `{role, parts}` messages -
  * which these read loosely: it is a debugging aid, not a contract.
  */
@@ -195,4 +195,35 @@ export function traceSpans(requests: TraceRequest[]): { spans: TraceSpan[]; tota
     }
   })
   return { spans, total }
+}
+
+/** A message's parts as text: what each is, then what it says. */
+export function describeParts(parts: TracePart[]): string {
+  return parts
+    .map((part) => {
+      switch (part.type) {
+        case 'text':
+          return part.text ?? ''
+        case 'reasoning':
+          return `〔reasoning〕\n${part.text ?? ''}`
+        case 'tool_call':
+          return `〔tool_call ${part.name ?? ''}〕 ${argumentsOf(part)}`
+        case 'tool_result':
+          return `〔tool_result ${part.name ?? ''}〕\n${part.error || part.content || ''}`
+        case 'attachment':
+          return `〔file ${part.filename ?? ''}〕`
+        default:
+          return `〔${part.type}〕`
+      }
+    })
+    .join('\n\n')
+}
+
+/** A tool call's arguments laid out, when they are JSON. */
+export function prettyJson(text: string): string {
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2)
+  } catch {
+    return text
+  }
 }

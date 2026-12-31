@@ -20,7 +20,7 @@ const TIP_MS = 4000
 
 /**
  * How full the model's context window is (the web's ContextMeter, figures from
- * chat-core's `contextGauge`): a ring beside the effort button, amber past 80%
+ * chat-core's `contextGauge`): a ring beside the send button, amber past 80%
  * and red past 95%. A tap shows the figures and notes above it, in the dark
  * chip the web's tooltip is, for a few seconds or until tapped again; nothing
  * there to press - compressing is only ever a run's doing. Nothing shows until
@@ -63,7 +63,7 @@ export function ContextMeter({ conversationId, limit }: { conversationId: string
         onPress={() => setOpen(!open)}
         accessibilityRole="button"
         accessibilityLabel={t('chat.context.aria', { percent })}
-        style={[styles.round, { backgroundColor: colors.bubble }]}
+        style={styles.round}
       >
         {/* Turned a quarter back, so it fills from the top. */}
         <Svg width={SIZE} height={SIZE} style={styles.ring}>

@@ -26,6 +26,7 @@ export const SEND_ERRORS = [
   'reference_empty',
   'too_many_references',
   'moderation_unavailable',
+  'research_limit',
   'message_too_large_for_moderation',
   'too_many_runs',
   'too_many_attachments',

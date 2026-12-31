@@ -15,7 +15,18 @@ const TRAVEL = WIDTH - THUMB - 4
  * that fills dark when on, a white knob sliding across it, a tick of the phone
  * as it flips.
  */
-export function Toggle({ value, onValueChange, disabled }: { value: boolean; onValueChange: (value: boolean) => void; disabled?: boolean }) {
+export function Toggle({
+  value,
+  onValueChange,
+  disabled,
+  label,
+}: {
+  value: boolean
+  onValueChange: (value: boolean) => void
+  disabled?: boolean
+  /** What it switches, where the row beside it is not read with it. */
+  label?: string
+}) {
   const colors = useColors()
   // White on the dark fill by day; by night the fill is light, so the knob is dark on it and grey off it.
   const dark = useColorScheme() === 'dark'
@@ -38,6 +49,7 @@ export function Toggle({ value, onValueChange, disabled }: { value: boolean; onV
   return (
     <Pressable
       accessibilityRole="switch"
+      accessibilityLabel={label}
       accessibilityState={{ checked: value, disabled }}
       disabled={disabled}
       hitSlop={8}

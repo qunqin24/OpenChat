@@ -15,7 +15,7 @@ interface ToastState {
 
 let next = 0
 
-/** What the web app says with sonner's toasts, said at the foot of the screen. */
+/** What the web app says with sonner's toasts, said under the header. */
 export const useToasts = create<ToastState>()((set) => ({
   toasts: [],
   dismiss: (id) => set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) })),

@@ -1,10 +1,10 @@
 import * as Clipboard from 'expo-clipboard'
 import * as Haptics from 'expo-haptics'
 import { Check, Copy, Table2 as TableIcon } from 'lucide-react-native'
-import { marked, type Token, type Tokens } from 'marked'
-import { createContext, memo, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { Token, Tokens } from 'marked'
+import { createContext, Fragment, memo, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View, type TextStyle } from 'react-native'
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type TextStyle } from 'react-native'
 import Animated, { FadeIn } from 'react-native-reanimated'
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
 
@@ -12,14 +12,29 @@ import { ARRIVAL_FADE_MS, noPacing } from '@openchat/chat-core/arrival'
 import { promoteInlineMath } from '@openchat/chat-core/inline-math'
 import { isHttpUrl } from '@openchat/chat-core/urls'
 
+import { markdown, withoutOpenFormula } from '@/lib/emphasis'
 import { FadingText, SharedPacing } from './ArrivalFade'
 import { useHighlighted } from './CodeHighlight'
+import { Among, DisplayFormula, InlineFormula, roomFor } from './Formula'
 import { useKeepInPlace } from './keep-in-place'
+import { LinkSheet } from './LinkSheet'
 import { MermaidPreview } from './MermaidPreview'
 import { PagePreview } from './PagePreview'
 import { useColors, type Colors } from '@/theme'
 
 const MONO = 'monospace'
+
+/**
+ * The conversation an answer's links belong to, for their previews: the server
+ * reads only pages that conversation's tool results list. Null where there is
+ * none to ask about, and the sheet shows the address alone.
+ */
+export const LinkPreviews = createContext<string | null>(null)
+
+/** A link held down: shows where it goes. */
+const HoldLink = createContext<((url: string) => void) | undefined>(undefined)
+/** Its sheet is up: Android selected the link's words by the same press, and lets go of them with this. */
+const LinkHeld = createContext(false)
 
 /**
  * Markdown as the chat draws it: an answer's text, the reasoning. Revealed as
@@ -31,18 +46,57 @@ const MONO = 'monospace'
  * first render is new text, and fades in whole; `fresh`: the part began while
  * the reader watched, so even what it holds at first fades in.
  */
-export function Markdown({ text, fresh = false }: { text: string; streaming?: boolean; fresh?: boolean }) {
-  const blocks = useMemo(() => marked.lexer(promoteInlineMath(text), { gfm: true }), [text])
+export function Markdown({ text, streaming = false, fresh = false }: { text: string; streaming?: boolean; fresh?: boolean }) {
+  const blocks = useMemo(() => markdown.lexer(promoteInlineMath(streaming ? withoutOpenFormula(text) : text)), [text, streaming])
   const [first] = useState(() => blocks.length)
   const pacingRef = useRef(noPacing)
+  const conversationId = useContext(LinkPreviews)
+  // The link held down last, kept while its sheet goes down.
+  const [held, setHeld] = useState<{ url: string; open: boolean } | null>(null)
+  const hold = useCallback((url: string) => {
+    void Haptics.selectionAsync()
+    setHeld({ url, open: true })
+  }, [])
   return (
     <SharedPacing.Provider value={pacingRef}>
-      <View style={styles.root}>
-        {blocks.map((token, index) => (
-          <Block key={index} token={token} raw={token.raw} fresh={fresh || index >= first} />
-        ))}
-      </View>
+      <HoldLink.Provider value={hold}>
+      <LinkHeld.Provider value={held?.open ?? false}>
+        <View style={styles.root}>
+          {blocks.map((token, index) => (
+            <Block key={index} token={token} raw={token.raw} fresh={fresh || index >= first} />
+          ))}
+        </View>
+      </LinkHeld.Provider>
+      </HoldLink.Provider>
+      {held ? (
+        <LinkSheet key={held.url} url={held.url} open={held.open} conversationId={conversationId} onClose={() => setHeld({ url: held.url, open: false })} />
+      ) : null}
     </SharedPacing.Provider>
+  )
+}
+
+/** A line or two of Markdown in a style of its own: a figure, a label (GenUI's Text with a size). */
+export function StyledMarkdown({ text, style }: { text: string; style: StyleProp<TextStyle> }) {
+  const colors = useColors()
+  const paragraphs = useMemo(() => {
+    const blocks = markdown.lexer(promoteInlineMath(text)).filter((block) => block.type !== 'space')
+    return blocks.every((block) => block.type === 'paragraph') ? (blocks as Tokens.Paragraph[]) : null
+  }, [text])
+  // A list, a table and the like keep their own look: a style is for words.
+  if (!paragraphs) return <Markdown text={text} />
+  const { fontSize: size = 16, color, lineHeight } = StyleSheet.flatten(style) ?? {}
+  const room = lineFor(paragraphs, size, lineHeight ?? size * 1.4)
+  return (
+    <Among.Provider value={{ size, color: typeof color === 'string' ? color : undefined }}>
+      <Text style={[style, room]} selectable>
+        {paragraphs.map((block, i) => (
+          <Fragment key={i}>
+            {i > 0 ? '\n\n' : null}
+            <Inline tokens={block.tokens} colors={colors} />
+          </Fragment>
+        ))}
+      </Text>
+    </Among.Provider>
   )
 }
 
@@ -70,22 +124,26 @@ function Arriving({ children }: { children: ReactNode }) {
 
 function BlockView({ token, colors }: { token: Token; colors: Colors }): ReactNode {
   const fresh = useContext(Fresh)
+  const selectable = !useContext(LinkHeld)
   const text = { color: colors.text }
   switch (token.type) {
     case 'space':
       return null
     case 'heading': {
       const t = token as Tokens.Heading
+      const size = headingSize[t.depth] ?? headingSize[6]!
       return (
-        <FadingText fresh={fresh} style={[styles.heading, headingSize[t.depth] ?? headingSize[6], text]} accessibilityRole="header">
-          <Inline tokens={t.tokens} colors={colors} />
-        </FadingText>
+        <Among.Provider value={size.among}>
+          <FadingText fresh={fresh} style={[styles.heading, size.text, text, lineFor(t.tokens, size.text.fontSize, size.text.lineHeight)]} accessibilityRole="header">
+            <Inline tokens={t.tokens} colors={colors} />
+          </FadingText>
+        </Among.Provider>
       )
     }
     case 'paragraph': {
       const t = token as Tokens.Paragraph
       return (
-        <FadingText fresh={fresh} style={[styles.paragraph, text]} selectable>
+        <FadingText fresh={fresh} style={[styles.paragraph, text, lineFor(t.tokens, styles.paragraph.fontSize, styles.paragraph.lineHeight)]} selectable={selectable}>
           <Inline tokens={t.tokens} colors={colors} />
         </FadingText>
       )
@@ -93,7 +151,7 @@ function BlockView({ token, colors }: { token: Token; colors: Colors }): ReactNo
     case 'text': {
       const t = token as Tokens.Text
       return (
-        <FadingText fresh={fresh} style={[styles.paragraph, text]} selectable>
+        <FadingText fresh={fresh} style={[styles.paragraph, text, lineFor(t.tokens, styles.paragraph.fontSize, styles.paragraph.lineHeight)]} selectable={selectable}>
           {t.tokens ? <Inline tokens={t.tokens} colors={colors} /> : t.text}
         </FadingText>
       )
@@ -105,7 +163,7 @@ function BlockView({ token, colors }: { token: Token; colors: Colors }): ReactNo
         <View style={styles.list}>
           {t.items.map((item, i) => (
             <View key={i} style={styles.item}>
-              <Text style={[styles.bullet, text]}>
+              <Text style={[styles.bullet, text, besideFirst(item)]}>
                 {item.task ? (item.checked ? '☑' : '☐') : t.ordered ? `${start + i}.` : '•'}
               </Text>
               <View style={styles.itemBody}>
@@ -134,6 +192,12 @@ function BlockView({ token, colors }: { token: Token; colors: Colors }): ReactNo
           <CodeBlock code={(token as Tokens.Code).text} lang={(token as Tokens.Code).lang} colors={colors} />
         </Arriving>
       )
+    case 'display-formula':
+      return (
+        <Arriving>
+          <DisplayFormula tex={(token as Tokens.Generic).text} raw={token.raw} />
+        </Arriving>
+      )
     case 'table':
       return (
         <Arriving>
@@ -153,13 +217,28 @@ function BlockView({ token, colors }: { token: Token; colors: Colors }): ReactNo
   }
 }
 
-const headingSize: Record<number, TextStyle> = {
-  1: { fontSize: 22, lineHeight: 30 },
-  2: { fontSize: 19, lineHeight: 27 },
-  3: { fontSize: 17, lineHeight: 25 },
-  4: { fontSize: 16, lineHeight: 24 },
-  5: { fontSize: 16, lineHeight: 24 },
-  6: { fontSize: 16, lineHeight: 24 },
+/** The line height formulas ask for, as a style. */
+function lineFor(tokens: Token[] | undefined, size: number, lineHeight: number) {
+  const room = roomFor(tokens, size, lineHeight)
+  return room && { lineHeight: room.lineHeight }
+}
+
+/** An item's mark, brought down to its first words where a formula beside them lowers their line. */
+function besideFirst(item: Tokens.ListItem) {
+  const first = item.tokens[0]
+  if (first?.type !== 'text' && first?.type !== 'paragraph') return null
+  const room = roomFor((first as Tokens.Paragraph).tokens, styles.paragraph.fontSize, styles.paragraph.lineHeight)
+  return room && { marginTop: room.drop }
+}
+
+const heading = (fontSize: number, lineHeight: number) => ({ text: { fontSize, lineHeight }, among: { size: fontSize } })
+const headingSize: Record<number, ReturnType<typeof heading>> = {
+  1: heading(22, 30),
+  2: heading(19, 27),
+  3: heading(17, 25),
+  4: heading(16, 24),
+  5: heading(16, 24),
+  6: heading(16, 24),
 }
 
 /** Inline runs: nested Text, so a paragraph wraps as one. */
@@ -169,6 +248,7 @@ function Inline({ tokens, colors }: { tokens?: Token[]; colors: Colors }): React
 }
 
 function InlineToken({ token, colors }: { token: Token; colors: Colors }): ReactNode {
+  const hold = useContext(HoldLink)
   switch (token.type) {
     case 'text': {
       const t = token as Tokens.Text
@@ -196,6 +276,8 @@ function InlineToken({ token, colors }: { token: Token; colors: Colors }): React
       )
     case 'codespan':
       return <Text style={[styles.codespan, { backgroundColor: colors.bubble }]}>{(token as Tokens.Codespan).text}</Text>
+    case 'formula':
+      return <InlineFormula tex={(token as Tokens.Generic).text} raw={token.raw} />
     case 'br':
       return '\n'
     case 'link': {
@@ -206,6 +288,7 @@ function InlineToken({ token, colors }: { token: Token; colors: Colors }): React
         <Text
           style={[styles.link, { color: colors.link, textDecorationColor: colors.text3 }]}
           onPress={href ? () => void Linking.openURL(href) : undefined}
+          onLongPress={href && hold ? () => hold(href) : undefined}
         >
           <Inline tokens={t.tokens} colors={colors} />
         </Text>
@@ -228,7 +311,7 @@ function CodeBlock({ code, lang, colors }: { code: string; lang?: string; colors
   const [copied, setCopied] = useState(false)
   const [previewing, setPreviewing] = useState(false)
   const [open, setOpen] = useState(false)
-  const keep = useKeepInPlace()
+  const [place, keep] = useKeepInPlace()
   const lines = code.split('\n')
   const folded = !open && lines.length > CODE_FOLD + 4
   const shown = folded ? lines.slice(0, CODE_FOLD).join('\n') : code
@@ -237,7 +320,7 @@ function CodeBlock({ code, lang, colors }: { code: string; lang?: string; colors
   const page = lang === 'html' || lang === 'htm'
   const diagram = lang === 'mermaid'
   return (
-    <View onLayout={keep.onLayout} style={[styles.code, { backgroundColor: colors.code, borderColor: colors.line }]}>
+    <View ref={place} collapsable={false} style={[styles.code, { backgroundColor: colors.code, borderColor: colors.line }]}>
       <View style={styles.codeHead}>
         <Text style={[styles.codeLang, { color: colors.text3 }]}>{lang || 'text'}</Text>
         <View style={styles.spacer} />
@@ -267,10 +350,7 @@ function CodeBlock({ code, lang, colors }: { code: string; lang?: string; colors
       </ScrollView>
       {lines.length > CODE_FOLD + 4 ? (
         <Pressable
-          onPress={() => {
-            keep.expect()
-            setOpen(!open)
-          }}
+          onPress={() => keep(() => setOpen(!open))}
           accessibilityRole="button"
           style={[styles.codeMore, { borderTopColor: colors.line }]}
         >
@@ -400,9 +480,9 @@ function Table({ token, colors }: { token: Tokens.Table; colors: Colors }) {
 }
 
 const styles = StyleSheet.create({
-  root: { gap: 10 },
+  root: { gap: 12 },
   heading: { fontWeight: '600', marginTop: 6 },
-  paragraph: { fontSize: 16, lineHeight: 26 },
+  paragraph: { fontSize: 16, lineHeight: 28 },
   strong: { fontWeight: '600' },
   em: { fontStyle: 'italic' },
   del: { textDecorationLine: 'line-through' },
@@ -410,7 +490,7 @@ const styles = StyleSheet.create({
   link: { textDecorationLine: 'underline' },
   list: { gap: 6 },
   item: { flexDirection: 'row', gap: 8 },
-  bullet: { fontSize: 16, lineHeight: 26, minWidth: 14 },
+  bullet: { fontSize: 16, lineHeight: 28, minWidth: 14 },
   itemBody: { flex: 1, gap: 6 },
   quote: { borderLeftWidth: 3, paddingLeft: 12, gap: 8 },
   hr: { height: StyleSheet.hairlineWidth, marginVertical: 6 },

@@ -2,9 +2,11 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { ShareIntentProvider } from 'expo-share-intent'
 import { isOpenChatError } from '@openchat/api-client'
 import { Stack } from 'expo-router'
+import { LucideProvider } from 'lucide-react-native'
 import * as SplashScreen from 'expo-splash-screen'
 import { StatusBar } from 'expo-status-bar'
 import { I18nextProvider } from 'react-i18next'
+import { useState } from 'react'
 import { StyleSheet, Text, View } from 'react-native'
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { KeyboardProvider } from 'react-native-keyboard-controller'
@@ -42,7 +44,10 @@ export default function RootLayout() {
         <KeyboardProvider>
           <QueryClientProvider client={queryClient}>
             <I18nextProvider i18n={i18n}>
-              <Screens />
+              {/* One weight of line for every icon, a little finer than the set's own. */}
+              <LucideProvider strokeWidth={1.6}>
+                <Screens />
+              </LucideProvider>
             </I18nextProvider>
           </QueryClientProvider>
         </KeyboardProvider>
@@ -61,9 +66,12 @@ export default function RootLayout() {
 function Screens() {
   const session = useSession()
   const state = session.data?.state
+  const [opening, setOpening] = useState(true)
 
   return (
     <>
+      {/* The one place it is set: a second, mounted under the opening, would turn it dark over the opening's black. */}
+      <StatusBar style={opening ? 'light' : 'auto'} />
       {session.isPending ? null : session.isError ? (
         <Unreachable onRetry={() => void session.refetch()} busy={session.isFetching} />
       ) : (
@@ -71,7 +79,7 @@ function Screens() {
       )}
       {/* Over everything, from the first frame: the system's splash hands over to it as soon as it is
           drawn, and it leaves once it has played and the session is known. */}
-      <LaunchScreen ready={!session.isPending} onShown={() => void SplashScreen.hideAsync()} />
+      <LaunchScreen ready={!session.isPending} onShown={() => void SplashScreen.hideAsync()} onLeave={() => setOpening(false)} />
     </>
   )
 }
@@ -80,7 +88,6 @@ function Ready({ state }: { state: string | undefined }) {
   const colors = useColors()
   return (
     <>
-      <StatusBar style="auto" />
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.bg } }}>
         <Stack.Protected guard={state === 'signed-in'}>
           <Stack.Screen name="(app)" />
@@ -105,7 +112,6 @@ function Unreachable({ onRetry, busy }: { onRetry: () => void; busy: boolean }) 
   const colors = useColors()
   return (
     <View style={[styles.fill, styles.center, { backgroundColor: colors.bg }]}>
-      <StatusBar style="auto" />
       <Text style={[styles.message, { color: colors.text2 }]}>{t('mobile.network')}</Text>
       <Button label={t('mobile.retry')} onPress={onRetry} busy={busy} kind="secondary" />
     </View>

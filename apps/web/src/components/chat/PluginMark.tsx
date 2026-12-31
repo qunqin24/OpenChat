@@ -1,4 +1,4 @@
-import { glyphColor } from '@/lib/plugin-icon'
+import { glyphColor } from '@openchat/chat-core/plugin-icon'
 
 interface PluginLook {
   name: string

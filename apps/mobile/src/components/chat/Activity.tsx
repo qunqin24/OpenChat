@@ -1,11 +1,12 @@
-import { AlarmClock, AppWindow, Brain, ChevronDown, ChevronRight, FileSearch, FileText, History, NotebookPen, Plug, Search, TriangleAlert, Workflow, Wrench } from 'lucide-react-native'
-import { useState } from 'react'
+import { AlarmClock, AppWindow, Brain, ChevronDown, ChevronRight, FileSearch, FileText, History, Image as ImageIcon, NotebookPen, Plug, Search, TriangleAlert, Workflow, Wrench } from 'lucide-react-native'
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ComponentRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Image, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
 
 import { BROWSER_TOOL } from '@openchat/chat-core/browser-tool'
 import { CHAT_HISTORY_TOOL } from '@openchat/chat-core/chat-history-tool'
+import { IMAGE_TOOL } from '@openchat/chat-core/image-tool'
 import { isPluginTool } from '@openchat/chat-core/plugin-code'
 import {
   activityHead,
@@ -20,17 +21,26 @@ import {
 } from '@openchat/chat-core/tool-activity'
 import { isHttpUrl, siteName } from '@openchat/chat-core/urls'
 
-import { serverUrl } from '@/config'
-import { currentToken } from '@/lib/token'
 import { Sheet } from '@/components/Sheet'
 import { useColors } from '@/theme'
+import { AnswerText } from './AnswerText'
 import { useKeepInPlace } from './keep-in-place'
 import { Markdown } from './Markdown'
+import { SourceMark } from './SourceMark'
+import { browserPage, More, pluginDetail, StepDetail, ToolPictures } from './StepDetail'
 import { ThinkingIcon } from './ThinkingIcon'
 import { LiveText, ThinkingOrb } from './ThinkingOrb'
+import { heightOf, Unfold } from './Unfold'
 
 /** Source marks stacked in the collapsed line, before the rest are counted. */
 const HEAD_SOURCES = 4
+
+/**
+ * Opens a step's sheet, by the step's key. The sheet belongs to the whole
+ * process, not to the step's line: that line goes when the process folds
+ * itself away as the answer starts, and the reader may be in the sheet.
+ */
+const OpenStep = createContext<(key: string) => void>(() => undefined)
 
 /**
  * How a reply was reached - its process (chat-core/reply-process.ts) - folded
@@ -44,7 +54,19 @@ const HEAD_SOURCES = 4
  * themselves. A search is the pages it found (a tap lists them), a page read
  * its site.
  */
-export function ActivityLine({
+export function ActivityLine(props: { items: ActivityItem[]; thinking: 'reasoning' | 'waiting' | 'retrying' | false }) {
+  // Kept while it closes, so the sheet goes down with what it showed.
+  const [shown, setShown] = useState<{ key: string; open: boolean } | null>(null)
+  const item = props.items.find((each) => each.key === shown?.key)
+  return (
+    <OpenStep.Provider value={(key) => setShown({ key, open: true })}>
+      <Process {...props} />
+      {item?.kind === 'tool' ? <StepSheet step={item} open={shown!.open} onClose={() => setShown({ key: item.key, open: false })} /> : null}
+    </OpenStep.Provider>
+  )
+}
+
+function Process({
   items,
   thinking,
   nested = false,
@@ -70,17 +92,14 @@ export function ActivityLine({
   const Chevron = open ? ChevronDown : ChevronRight
   const marks = thoughtOnly ? [] : sources.slice(0, HEAD_SOURCES)
   const lastStep = items.findLast((item): item is Extract<ActivityItem, { kind: 'tool' }> => item.kind === 'tool')
-  const keep = useKeepInPlace()
+  const [place, keep] = useKeepInPlace()
   if (items.length === 0 && !working) return null
 
   return (
-    <View onLayout={keep.onLayout}>
+    <View ref={place} collapsable={false}>
       <Pressable
         style={styles.head}
-        onPress={() => {
-          keep.expect()
-          setOpen(!open)
-        }}
+        onPress={() => keep(() => setOpen(!open))}
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
       >
@@ -115,19 +134,19 @@ export function ActivityLine({
         ) : null}
         <Chevron size={15} color={colors.text3} />
       </Pressable>
-      {open ? (
+      <Unfold open={open}>
         <View style={[styles.timeline, nested && styles.nestedTimeline]}>
           {segments
             ? segments.map((segment, i) =>
                 segment.kind === 'note' ? (
                   <Moment key={segment.item.key} item={segment.item} working={working} />
                 ) : (
-                  <ActivityLine key={segment.key} items={segment.items} thinking={i === segments.length - 1 ? thinking : false} nested />
+                  <Process key={segment.key} items={segment.items} thinking={i === segments.length - 1 ? thinking : false} nested />
                 ),
               )
             : items.map((item) => <Moment key={item.key} item={item} working={working} />)}
         </View>
-      ) : null}
+      </Unfold>
     </View>
   )
 }
@@ -144,14 +163,15 @@ function Moment({ item, working }: { item: ActivityItem; working: boolean }) {
           <StepMark step={item} />
         </View>
         <View style={styles.stepBody}>
-          <Step step={item} />
+          <Step step={item} id={item.key} />
         </View>
       </View>
     )
   if (item.kind === 'reasoning') return <Thought text={item.text} streaming={item.streaming ?? false} fresh={item.fresh ?? false} peek={working} />
   // Fresh only while it streams: the timeline mounts again each time the
   // reader opens it, and finished words are not faded in again.
-  return <Markdown text={item.text} streaming={item.streaming} fresh={(item.fresh ?? false) && (item.streaming ?? false)} />
+  // As the answer is drawn: words said on the way may hold an interface.
+  return <AnswerText text={item.text} streaming={item.streaming ?? false} fresh={(item.fresh ?? false) && (item.streaming ?? false)} />
 }
 
 /** How tall a thought's window is while the model works. */
@@ -168,29 +188,36 @@ const THOUGHT_SLACK = 48
  * scroll, since it is moved to its end with every token. Done, a long one is
  * a box of its own height that scrolls (nested in the transcript, which takes
  * the swipe back at its ends), faded at an edge with more beyond it; a short
- * one shows whole.
+ * one shows whole. Which it is is measured before it is drawn: laid out whole
+ * first and boxed after, a long one flashed over the entire screen as it was
+ * opened.
  */
 function Thought({ text, streaming, fresh, peek }: { text: string; streaming: boolean; fresh: boolean; peek: boolean }) {
   const [height, setHeight] = useState(0)
   const [offset, setOffset] = useState(0)
+  const content = useRef<ComponentRef<typeof View>>(null)
+  useLayoutEffect(() => setHeight(heightOf(content.current)), [])
   const body = (
-    <View onLayout={(event) => setHeight(event.nativeEvent.layout.height)}>
+    <View ref={content} collapsable={false} onLayout={(event) => setHeight(event.nativeEvent.layout.height)}>
       <Markdown text={text} streaming={streaming} fresh={fresh && streaming} />
     </View>
   )
-  if (!peek && height > THOUGHT_BOX + THOUGHT_SLACK) {
+  if (!peek) {
+    const boxed = height > THOUGHT_BOX + THOUGHT_SLACK
     return (
       <View style={styles.thought}>
         <ScrollView
-          style={styles.thoughtBox}
+          // Until it is measured, no taller than a box.
+          style={boxed || height === 0 ? styles.thoughtBox : null}
+          scrollEnabled={boxed}
           nestedScrollEnabled
           onScroll={(event) => setOffset(event.nativeEvent.contentOffset.y)}
           scrollEventThrottle={32}
         >
           {body}
         </ScrollView>
-        {offset > 1 ? <ThoughtFade edge="top" /> : null}
-        {offset < height - THOUGHT_BOX - 1 ? <ThoughtFade edge="bottom" /> : null}
+        {boxed && offset > 1 ? <ThoughtFade edge="top" /> : null}
+        {boxed && offset < height - THOUGHT_BOX - 1 ? <ThoughtFade edge="bottom" /> : null}
       </View>
     )
   }
@@ -228,47 +255,42 @@ function StepMark({ step }: { step: ToolActivityStep }) {
 /**
  * A step: a search as how many pages it found, their icons stacked, and the
  * query under it - a tap opens the results; a page read as the site, its icon,
- * and a tap opens the page; anything else as its label.
+ * and a tap opens the page; a browser or plugin step as its line and its
+ * pictures, a tap opening all of it; anything else as its label.
  */
-function Step({ step }: { step: ToolActivityStep }) {
+function Step({ step, id }: { step: ToolActivityStep; id: string }) {
   const { t } = useTranslation()
   const colors = useColors()
-  const [listing, setListing] = useState(false)
+  const openStep = useContext(OpenStep)
   const hits = searchHits(step.result)
   const failure = isFailure(step.status)
   const fetched =
     step.call.name === 'web_fetch' && step.result?.status === 'succeeded'
       ? (step.result.details as { url?: string; title?: string } | undefined)
       : undefined
-  const query = step.call.name === 'web_search' ? String((step.result?.details as { query?: unknown } | undefined)?.query ?? '') : ''
+  const running = step.status === 'running' || step.status === 'pending'
 
   if (hits.length > 0) {
+    const query = searchQuery(step)
     return (
-      <>
-        <Pressable onPress={() => setListing(true)} accessibilityRole="button" style={styles.found}>
-          <View style={styles.foundHead}>
-            <Text style={[styles.stepLabel, { color: colors.text2 }]}>{t('mobile.search-found', { count: hits.length })}</Text>
-            <View style={styles.marks}>
-              {onePerSite(hits).slice(0, HEAD_SOURCES).map((hit, i) => (
-                <View key={hit.url} style={i > 0 && styles.overlap}>
-                  <SourceMark url={hit.url} size={18} ring />
-                </View>
-              ))}
-            </View>
-            <ChevronRight size={14} color={colors.text3} />
+      <Pressable onPress={() => openStep(id)} accessibilityRole="button" style={styles.found}>
+        <View style={styles.foundHead}>
+          <Text style={[styles.stepLabel, { color: colors.text2 }]}>{t('mobile.search-found', { count: hits.length })}</Text>
+          <View style={styles.marks}>
+            {onePerSite(hits).slice(0, HEAD_SOURCES).map((hit, i) => (
+              <View key={hit.url} style={i > 0 && styles.overlap}>
+                <SourceMark url={hit.url} size={18} ring />
+              </View>
+            ))}
           </View>
-          {query ? (
-            <Text style={[styles.query, { color: colors.text3 }]} numberOfLines={1}>
-              {query}
-            </Text>
-          ) : null}
-        </Pressable>
-        <Sheet open={listing} onClose={() => setListing(false)} title={query || t('mobile.search-results')}>
-          {hits.map((hit) => (
-            <Result key={hit.url} hit={hit} />
-          ))}
-        </Sheet>
-      </>
+          <More />
+        </View>
+        {query ? (
+          <Text style={[styles.query, { color: colors.text3 }]} numberOfLines={1}>
+            {query}
+          </Text>
+        ) : null}
+      </Pressable>
     )
   }
 
@@ -284,17 +306,54 @@ function Step({ step }: { step: ToolActivityStep }) {
     )
   }
 
+  const browser = step.call.name === BROWSER_TOOL ? browserPage(step) : null
+  const plugin = isPluginTool(step.call.name) ? pluginDetail(step) : null
+  const opens = browser ? Boolean(browser.page || browser.image || (failure && step.result)) : Boolean(plugin?.canOpen)
+  const label = stepLabel(t, step, Boolean((browser || plugin) && running))
   return (
     <View style={styles.found}>
-      <Text style={[styles.stepLabel, { color: failure ? colors.errInk : colors.text2 }]}>{stepLabel(t, step, false)}</Text>
-      {/* A failure's explanation is the text the model read: written for the
-          model, in English, but the only account of what went wrong. */}
-      {step.result && failure ? (
-        <Text style={[styles.error, { color: colors.text3 }]} numberOfLines={4}>
-          {step.result.content}
-        </Text>
-      ) : null}
+      <Pressable
+        disabled={!opens}
+        onPress={() => openStep(id)}
+        accessibilityRole={opens ? 'button' : undefined}
+        style={styles.found}
+        hitSlop={{ top: 8, bottom: 8 }}
+      >
+        <View style={styles.foundHead}>
+          <Text style={[styles.stepLabel, { color: failure ? colors.errInk : colors.text2 }]}>{label}</Text>
+          {opens ? <More /> : null}
+        </View>
+        {browser?.page ? (
+          <Text style={[styles.query, { color: colors.text3 }]} numberOfLines={1}>
+            {browser.page.title || browser.page.url}
+          </Text>
+        ) : null}
+        {/* A failure's explanation is the text the model read: written for the
+            model, in English, but the only account of what went wrong. */}
+        {step.result && failure ? (
+          <Text style={[styles.error, { color: colors.text3 }]} numberOfLines={4}>
+            {step.result.content}
+          </Text>
+        ) : null}
+      </Pressable>
+      {browser?.image ? <ToolPictures uris={[browser.image]} title={t('browser.step.image')} /> : null}
+      {plugin ? <ToolPictures uris={plugin.images} title={t('plugins.step.image')} /> : null}
     </View>
+  )
+}
+
+const searchQuery = (step: ToolActivityStep) =>
+  step.call.name === 'web_search' ? String((step.result?.details as { query?: unknown } | undefined)?.query ?? '') : ''
+
+/** A step opened: a search's results, or all a browser or plugin step did. */
+function StepSheet({ step, open, onClose }: { step: ToolActivityStep; open: boolean; onClose: () => void }) {
+  const { t } = useTranslation()
+  const hits = searchHits(step.result)
+  const title = hits.length > 0 ? searchQuery(step) || t('mobile.search-results') : undefined
+  return (
+    <Sheet open={open} onClose={onClose} title={title}>
+      {hits.length > 0 ? hits.map((hit) => <Result key={hit.url} hit={hit} />) : <StepDetail step={step} />}
+    </Sheet>
   )
 }
 
@@ -361,57 +420,25 @@ function stepIcon(name: string, color: string) {
   if (name === CHAT_HISTORY_TOOL) return <History {...props} />
   if (name === 'scheduled_tasks') return <AlarmClock {...props} />
   if (name === 'document') return <NotebookPen {...props} />
+  if (name === IMAGE_TOOL) return <ImageIcon {...props} />
   if (name === BROWSER_TOOL) return <AppWindow {...props} />
   if (isPluginTool(name)) return <Plug {...props} />
   if (name.startsWith('subagent')) return <Workflow {...props} />
   return <Wrench {...props} />
 }
 
-/**
- * A source's mark (the web's SourceMark): the site's icon, through our own
- * server - which fetches and caches it, so the phone asks no third party about
- * what the answer drew on - over the site's first letter, which stays where
- * there is no icon (the server answers those with a 1×1 picture).
- */
-export function SourceMark({ url, size, ring }: { url: string; size: number; ring?: boolean }) {
-  const colors = useColors()
-  const domain = siteName(url)
-  const [failed, setFailed] = useState(false)
-  const token = currentToken()
-  return (
-    <View
-      style={[
-        styles.mark,
-        { width: size, height: size, borderRadius: size / 2, backgroundColor: colors.panel },
-        ring && { borderWidth: 1.5, borderColor: colors.bg },
-      ]}
-    >
-      <Text style={[styles.markLetter, { color: colors.text2, fontSize: size * 0.55 }]}>{domain.charAt(0).toUpperCase() || '·'}</Text>
-      {!failed && domain ? (
-        <Image
-          source={{ uri: `${serverUrl}/api/v1/favicons/${encodeURIComponent(domain)}`, headers: token ? { Authorization: `Bearer ${token}` } : undefined }}
-          style={[StyleSheet.absoluteFill, { backgroundColor: colors.bg }]}
-          onError={() => setFailed(true)}
-          onLoad={(event) => {
-            if (event.nativeEvent.source.width <= 1) setFailed(true)
-          }}
-        />
-      ) : null}
-    </View>
-  )
-}
-
 const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 30 },
-  headIcon: { width: 15, alignItems: 'center' },
+  // As wide as the model's mark above it (Reply's Who), so the two lines' words start together.
+  headIcon: { width: 20, alignItems: 'center' },
   title: { flexShrink: 1, fontSize: 14, lineHeight: 20 },
   marks: { flexDirection: 'row', alignItems: 'center' },
   overlap: { marginLeft: -5 },
   more: { fontSize: 12, marginLeft: 4 },
   nestedTitle: { fontSize: 13 },
   // More room under the open process than between its lines: the answer starts there.
-  timeline: { marginTop: 10, marginBottom: 6, gap: 12 },
-  nestedTimeline: { marginBottom: 0 },
+  timeline: { paddingTop: 10, paddingBottom: 6, gap: 12 },
+  nestedTimeline: { paddingBottom: 0 },
   step: { flexDirection: 'row', gap: 10 },
   markBox: { width: 18, height: 22, justifyContent: 'center', alignItems: 'center' },
   stepBody: { flex: 1, minWidth: 0 },
@@ -431,6 +458,4 @@ const styles = StyleSheet.create({
   resultDay: { fontSize: 12 },
   resultTitle: { fontSize: 16, lineHeight: 23, fontWeight: '600' },
   resultSnippet: { fontSize: 14, lineHeight: 21 },
-  mark: { alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
-  markLetter: { fontWeight: '600' },
 })

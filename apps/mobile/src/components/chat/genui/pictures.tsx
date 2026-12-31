@@ -1,15 +1,13 @@
 import type { FoundImage } from '@openchat/api-client'
 import { useQuery } from '@tanstack/react-query'
-import { X } from 'lucide-react-native'
 import { createContext, useContext, useState } from 'react'
-import { useTranslation } from 'react-i18next'
-import { Image, Linking, Modal, Pressable, StyleSheet, Text, View, type ImageStyle, type StyleProp } from 'react-native'
-import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { Image, type ImageStyle, type StyleProp } from 'react-native'
 
 import { isHttpUrl } from '@openchat/chat-core/urls'
 
 import { serverUrl } from '@/config'
-import { currentToken } from '@/lib/token'
+import { pictureHeaders } from '@/lib/picture-share'
+import { PictureViewer, type ViewerItem } from '../PictureViewer'
 
 // Pictures in an answer's interface blocks, as the web's genui/found-image.ts
 // and image-source.ts: an address goes through the server (for this
@@ -48,7 +46,7 @@ export function usePicture(image: string): { picture: ShownPicture | null; settl
   const found = useQuery({
     queryKey: ['found-image', value.toLowerCase()],
     queryFn: async ({ signal }) => {
-      const response = await fetch(`${API}/images/search?q=${encodeURIComponent(value)}`, { signal, headers: authHeaders() })
+      const response = await fetch(`${API}/images/search?q=${encodeURIComponent(value)}`, { signal, headers: pictureHeaders(API + '/') })
       if (response.status === 404) return null
       if (!response.ok) throw new SearchError(response.status)
       return (await response.json()) as FoundImage
@@ -69,11 +67,6 @@ export function usePicture(image: string): { picture: ShownPicture | null; settl
   }
 }
 
-const authHeaders = (): Record<string, string> => {
-  const token = currentToken()
-  return token ? { Authorization: `Bearer ${token}` } : {}
-}
-
 /** Who made a found picture and under what licence. */
 export const credit = (image: FoundImage | null) => (image ? [image.creator, image.license].filter(Boolean).join(' · ') : '')
 
@@ -81,7 +74,7 @@ export const credit = (image: FoundImage | null) => (image ? [image.creator, ima
 export function Picture({ picture, style, onMissing, contain }: { picture: ShownPicture; style?: StyleProp<ImageStyle>; onMissing?: () => void; contain?: boolean }) {
   return (
     <Image
-      source={{ uri: picture.uri, headers: authHeaders() }}
+      source={{ uri: picture.uri, headers: pictureHeaders(picture.uri) }}
       style={style}
       resizeMode={contain ? 'contain' : 'cover'}
       onError={onMissing}
@@ -90,38 +83,20 @@ export function Picture({ picture, style, onMissing, contain }: { picture: Shown
   )
 }
 
-/** A picture full screen, its credit under it and its source page a tap away. */
-export function useViewer() {
-  const [open, setOpen] = useState<{ picture: ShownPicture; title: string; link?: string } | null>(null)
-  const viewer = open ? <Viewer {...open} onClose={() => setOpen(null)} /> : null
-  return { viewer, show: (picture: ShownPicture, title: string, link?: string) => setOpen({ picture, title, link }) }
-}
-
-function Viewer({ picture, title, link, onClose }: { picture: ShownPicture; title: string; link?: string; onClose: () => void }) {
-  const { t } = useTranslation()
-  const insets = useSafeAreaInsets()
-  const page = picture.found?.landingUrl ?? (link && isHttpUrl(link) ? link : undefined)
-  const line = [title, credit(picture.found)].filter(Boolean).join(' · ')
-  return (
-    <Modal visible transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
-      <View style={[styles.viewer, { paddingTop: insets.top, paddingBottom: insets.bottom + 12 }]}>
-        <Pressable style={styles.close} onPress={onClose} hitSlop={12} accessibilityLabel={t('chat.preview.close')}>
-          <X size={24} color="#fff" />
-        </Pressable>
-        <Picture picture={picture} style={styles.full} contain />
-        {line ? (
-          <Text style={styles.line} numberOfLines={2} onPress={page ? () => void Linking.openURL(page) : undefined}>
-            {line}
-          </Text>
-        ) : null}
-      </View>
-    </Modal>
-  )
-}
-
-const styles = StyleSheet.create({
-  viewer: { flex: 1, backgroundColor: '#000' },
-  close: { alignSelf: 'flex-end', padding: 16 },
-  full: { flex: 1 },
-  line: { color: '#ddd', fontSize: 13, textAlign: 'center', paddingHorizontal: 20, paddingTop: 10, textDecorationLine: 'underline' },
+/** A found or proxied picture as the viewer takes it: its credit after its title, its source page a tap away. */
+export const viewerItem = (picture: ShownPicture, title: string, link?: string): ViewerItem => ({
+  uri: picture.uri,
+  title: [title, credit(picture.found)].filter(Boolean).join(' · '),
+  link: picture.found?.landingUrl ?? link,
 })
+
+/** Pictures full screen (PictureViewer): one, or several to swipe between from the one at `at`. */
+export function useViewer() {
+  const [open, setOpen] = useState<{ items: ViewerItem[]; at: number } | null>(null)
+  const viewer = open ? <PictureViewer items={open.items} start={open.at} onClose={() => setOpen(null)} /> : null
+  return {
+    viewer,
+    show: (picture: ShownPicture, title: string, link?: string) => setOpen({ items: [viewerItem(picture, title, link)], at: 0 }),
+    showAll: (items: ViewerItem[], at = 0) => setOpen({ items, at }),
+  }
+}

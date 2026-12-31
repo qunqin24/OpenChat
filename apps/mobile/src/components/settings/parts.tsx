@@ -1,66 +1,66 @@
-import { router, useNavigation } from 'expo-router'
-import type { DrawerNavigationProp } from '@react-navigation/drawer'
-import type { ParamListBase } from '@react-navigation/native'
-import { ArrowLeft, ChevronRight, Menu } from 'lucide-react-native'
-import type { ReactNode } from 'react'
-import { useTranslation } from 'react-i18next'
+import { ChevronRight } from 'lucide-react-native'
+import { Children, isValidElement, type ReactNode } from 'react'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
-import { HeaderIcon, PageHeader } from '@/components/HeaderPill'
+import { HEADER, PageHeader, PageTitle, useTitlePassed } from '@/components/Header'
 import { useColors } from '@/theme'
 
+/** From the page's edge to what is on it. */
+const EDGE = 20
+
 /**
- * A settings page: the header (PageHeader) with the way back (or, on the
- * first page, the drawer), its title, and what it holds, scrolling clear of the keyboard.
- * `foot` stays under the scroll, for a page's one Save.
+ * A settings page: the header (PageHeader) floating over it with the way back,
+ * its title as its first line, and what it holds, scrolling clear of the
+ * keyboard. `foot` stays under the scroll, for a page's one Save.
  */
-export function SettingsPage({ title, top, right, foot, children }: { title: string; top?: boolean; right?: ReactNode; foot?: ReactNode; children: ReactNode }) {
-  const { t } = useTranslation()
+export function SettingsPage({ title, right, foot, children }: { title: string; right?: ReactNode; foot?: ReactNode; children: ReactNode }) {
   const colors = useColors()
   const insets = useSafeAreaInsets()
-  const navigation = useNavigation<DrawerNavigationProp<ParamListBase>>()
+  const { passed, onScroll } = useTitlePassed()
   return (
-    <View style={[styles.page, { backgroundColor: colors.bg, paddingTop: insets.top }]}>
-      <PageHeader
-        title={title}
-        left={
-          top ? (
-            <HeaderIcon onPress={() => navigation.openDrawer()} label={t('chat.sidebar.open')}>
-              <Menu size={20} color={colors.text} />
-            </HeaderIcon>
-          ) : (
-            <HeaderIcon onPress={() => router.back()} label={t('subagents.panel.back')}>
-              <ArrowLeft size={20} color={colors.text} />
-            </HeaderIcon>
-          )
-        }
-        right={right}
-      />
+    <View style={[styles.page, { backgroundColor: colors.bg }]}>
       <KeyboardAwareScrollView
         bottomOffset={24}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[styles.body, { paddingBottom: (foot ? 16 : insets.bottom) + 24 }]}
+        onScroll={onScroll}
+        scrollEventThrottle={32}
+        contentContainerStyle={[styles.body, { paddingTop: insets.top + HEADER + 14, paddingBottom: (foot ? 16 : insets.bottom) + 24 }]}
       >
+        <PageTitle>{title}</PageTitle>
         {children}
       </KeyboardAwareScrollView>
+      <PageHeader title={title} passed={passed} right={right} />
       {foot ? <View style={[styles.foot, { paddingBottom: insets.bottom + 12 }]}>{foot}</View> : null}
     </View>
   )
 }
 
-/** Rows that belong together, on a card a step off the page, with a quiet heading. */
+/**
+ * Rows that belong together, with a quiet heading: straight on the page, a
+ * hairline between one and the next that starts where their words do.
+ */
 export function Group({ title, note, children }: { title?: string; note?: string; children: ReactNode }) {
   const colors = useColors()
+  const rows = Children.toArray(children)
   return (
-    <View style={styles.group}>
-      {title ? <Text style={[styles.groupTitle, { color: colors.text3 }]}>{title}</Text> : null}
-      <View style={[styles.card, { backgroundColor: colors.bubble }]}>{children}</View>
-      {note ? <Text style={[styles.note, { color: colors.text3 }]}>{note}</Text> : null}
+    <View>
+      {title ? <Text style={[styles.groupTitle, { color: colors.text2 }]}>{title}</Text> : null}
+      <View style={styles.rows}>
+        {rows.map((row, i) => (
+          <View key={isValidElement(row) ? row.key : i}>
+            {i > 0 ? <View style={[styles.rule, { backgroundColor: colors.line }, hasIcon(row) && styles.ruleAfterIcon]} /> : null}
+            {row}
+          </View>
+        ))}
+      </View>
+      {note ? <Text style={[styles.note, { color: colors.text2 }]}>{note}</Text> : null}
     </View>
   )
 }
+
+const hasIcon = (row: ReactNode) => isValidElement<{ icon?: ReactNode }>(row) && Boolean(row.props.icon)
 
 /** One line of a group: what it is, what it is set to, and where tapping it goes. */
 export function Row({
@@ -88,19 +88,19 @@ export function Row({
       disabled={!onPress || disabled}
       onPress={onPress}
       accessibilityRole={onPress ? 'button' : undefined}
-      style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.field }, disabled && styles.disabled]}
+      style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.press }, disabled && styles.disabled]}
     >
       {icon}
       <Text style={[styles.rowLabel, { color: danger ? colors.errInk : colors.text }]} numberOfLines={1}>
         {label}
       </Text>
       {value ? (
-        <Text style={[styles.rowValue, { color: colors.text3 }]} numberOfLines={1}>
+        <Text style={[styles.rowValue, { color: colors.text2 }]} numberOfLines={1}>
           {value}
         </Text>
       ) : null}
       {right}
-      {chevron ? <ChevronRight size={17} color={colors.text3} /> : null}
+      {chevron ? <ChevronRight size={18} color={colors.text3} /> : null}
     </Pressable>
   )
 }
@@ -126,18 +126,20 @@ export function Help({ children, tone }: { children: ReactNode; tone?: 'error' |
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
-  body: { paddingHorizontal: 16, paddingTop: 8, gap: 20 },
-  foot: { paddingHorizontal: 16, paddingTop: 8 },
-  group: { gap: 6 },
-  groupTitle: { fontSize: 13, paddingHorizontal: 14 },
-  card: { borderRadius: 18, overflow: 'hidden' },
-  note: { fontSize: 12, lineHeight: 17, paddingHorizontal: 14 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 52, paddingHorizontal: 16, paddingVertical: 12 },
-  rowLabel: { flex: 1, fontSize: 15 },
+  body: { paddingHorizontal: EDGE, gap: 24 },
+  foot: { paddingHorizontal: EDGE, paddingTop: 8 },
+  groupTitle: { fontSize: 13, lineHeight: 20, fontWeight: '500', marginBottom: 2 },
+  // Out to the page's edges, so a row lights up across the whole width.
+  rows: { marginHorizontal: -EDGE },
+  rule: { height: StyleSheet.hairlineWidth, marginHorizontal: EDGE },
+  ruleAfterIcon: { marginLeft: EDGE + 36 },
+  note: { fontSize: 13, lineHeight: 19, marginTop: 4 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 56, paddingHorizontal: EDGE, paddingVertical: 10 },
+  rowLabel: { flex: 1, fontSize: 16 },
   rowValue: { fontSize: 14, maxWidth: '55%' },
   disabled: { opacity: 0.5 },
   empty: { alignItems: 'center', gap: 14, paddingTop: 48, paddingHorizontal: 24 },
   emptyIcon: { width: 64, height: 64, borderRadius: 32, alignItems: 'center', justifyContent: 'center' },
   emptyText: { fontSize: 14, lineHeight: 21, textAlign: 'center', marginBottom: 6 },
-  help: { fontSize: 13, lineHeight: 19, paddingHorizontal: 4 },
+  help: { fontSize: 13, lineHeight: 19 },
 })

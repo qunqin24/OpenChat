@@ -11,8 +11,8 @@ import { useChatStore } from '@/lib/store'
 
 /**
  * The one chat screen, for the new-chat screen and every conversation (the
- * web's ChatPage). Its address is `?id=` (the conversation) and `?n=` (a new
- * chat asked for); the rules for when the view starts over and when it keeps
+ * web's ChatPage). Its address is `?id=` (the conversation) and `?n=` (when it
+ * was asked for: a new chat, or `id` from a page over this one); the rules for when the view starts over and when it keeps
  * what it shows are chat-core/chat-view.ts. Sending the first message makes
  * the conversation here, and the address follows once the server has it.
  */
@@ -35,6 +35,12 @@ export default function ChatScreen() {
   useLayoutEffect(() => {
     if (current.epoch > 0) useChatStore.getState().unpost('')
   }, [current.epoch])
+
+  // Asked for from a page over this one, it is what comes into view, not the
+  // drawer that page was opened from.
+  useEffect(() => {
+    if (n !== undefined) navigation.closeDrawer()
+  }, [n, navigation])
 
   const setShown = useShownConversation((s) => s.set)
   useEffect(() => setShown(current.shown), [current.shown, setShown])

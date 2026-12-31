@@ -365,8 +365,8 @@ func (s *Server) UpdateSystemSettings(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, settings)
 }
 
-// settingGenerativeUI turns interface components on: with it, every request's
-// system prompt teaches the openchat-ui block. Off by default — it costs a few
+// settingGenerativeUI turns interfaces in answers on: with it, every request's
+// system prompt teaches how to write one (internal/genui). Off by default — it costs a few
 // thousand prompt tokens on every request whether or not a reply uses it.
 const settingGenerativeUI = "generative_ui"
 

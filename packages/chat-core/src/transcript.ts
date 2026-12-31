@@ -275,9 +275,33 @@ export function buildTurns(
   return placeSummary()
 }
 
-/** The answer's plain text, for the copy button: the text of every response. */
+/**
+ * What to show of a response that failed part-way, by its place in the reply.
+ * The server tries such a request again within the same run and keeps what had
+ * come as a row marked failed, so a reply that went on to succeed holds the
+ * failure too.
+ *
+ * - `retried`: the run went on, or is still going: the failure is not the
+ *   reply's, and is not told. (While it waits, the reply says it is retrying.)
+ * - `replaced`: what a later attempt wrote, or is writing, starts from the
+ *   beginning, so what this one had written is not shown beside it. Until then
+ *   it stays: the reader has seen it, and it may be all there will be.
+ */
+export function failedAttempt(turn: AssistantTurn, position: number): { retried: boolean; replaced: boolean } {
+  const response = turn.responses[position]
+  if (response?.stopReason !== 'error' || !response.runId) return { retried: false, replaced: false }
+  const later = turn.responses.slice(position + 1).filter((next) => next.runId === response.runId)
+  const going = turn.live?.run.id === response.runId && turn.live.run.status === 'running'
+  return {
+    retried: later.length > 0 || going,
+    replaced: later.some((next) => next.parts.length > 0) || (going && (turn.partial?.length ?? 0) > 0),
+  }
+}
+
+/** The answer's plain text, for the copy button: the text of every response shown. */
 export function turnText(turn: AssistantTurn): string {
   return turn.responses
+    .filter((_, position) => !failedAttempt(turn, position).replaced)
     .flatMap((m) => m.parts)
     .filter((p): p is Extract<MessagePart, { type: 'text' }> => p.type === 'text')
     .map((p) => p.text)
